@@ -259,7 +259,10 @@ void handlePlusMinus(PlusMinus &p, ms16_t now) {
 
 }  // namespace
 
-static UiEvent uiInputPoll(unsigned long nowMs) {
+// Sample the buttons and queue their events (popped in uiTick). Also called
+// while a frame is being sent (uiInputService), so a short tap during a long
+// display transfer is not missed.
+static void uiInputStep(unsigned long nowMs) {
   ms16_t now = (ms16_t)nowMs;
   sample(s_plus.in, now);
   sample(s_minus.in, now);
@@ -282,7 +285,7 @@ static UiEvent uiInputPoll(unsigned long nowMs) {
       s_selLongFired = false;
       s_qCount = 0;
     }
-    return EV_NONE;
+    return;
   }
 
   // ---- [+] and [-] together: ignore both until released -------------------
@@ -318,8 +321,6 @@ static UiEvent uiInputPoll(unsigned long nowMs) {
     if (!s_selLongFired) push(EV_SELECT);
     s_selLongFired = false;
   }
-
-  return pop();
 }
 
 static bool uiInputAnyHeld() {
@@ -393,6 +394,17 @@ static bool s_blanked = false;
 static bool s_dirty = true;
 static ms16_t s_lastDraw = 0;
 static ms16_t s_lastPoll = 0;
+
+// Button sampling every 10 ms: from uiTick, and between the rows / bands of a
+// frame that is being sent to the display (ui_refresh.h, OledLite). At 100 kHz
+// a full frame takes ~100 ms; a tap that started and ended inside it was lost.
+void uiInputService() {
+  unsigned long now = millis();
+  if ((ms16_t)((ms16_t)now - s_lastPoll) >= 10) {
+    s_lastPoll = (ms16_t)now;
+    uiInputStep(now);
+  }
+}
 static unsigned long s_bootTestStart = 0;
 static bool s_wasFault = false;
 
@@ -1236,11 +1248,10 @@ static void handleEvent(UiEvent ev, unsigned long now) {
 static bool s_fullRefresh = true;          // send the whole next frame
 static bool s_displayError = false;        // the display failed: re-initialise it (bus recovery)
 
-// Draw and send one frame. Only the changed 8-pixel rows are sent; every
-// UI_FULL_REFRESH_MS the whole frame is re-sent (invisible, repairs garbled pixels).
+// Draw and send one frame. Only the changed 8-pixel rows are sent, plus one
+// unchanged row in rotation (invisible; repairs pixels a disturbance garbled,
+// the whole screen every 8 or 16 frames, without one long blocking transfer).
 static void render(unsigned long now) {
-  static unsigned long lastFull = 0;
-  if (now - lastFull >= UI_FULL_REFRESH_MS) { lastFull = now; s_fullRefresh = true; }
   bool errBefore = liteI2cErrorPending();
 #if DISPLAY_SETTINGS_REFRESH_MS
   static unsigned long lastSettings = 0;
@@ -1305,10 +1316,10 @@ void uiTick(unsigned long now, unsigned long bootTestStartTime) {
   }
 
   // ---- input (every 10 ms) -------------------------------------------------
-  if ((ms16_t)((ms16_t)now - s_lastPoll) >= 10) {
-    s_lastPoll = now;
+  uiInputService();                     // sample the buttons (every 10 ms)
+  {
     UiEvent ev;
-    while ((ev = uiInputPoll(now)) != EV_NONE) {
+    while ((ev = pop()) != EV_NONE) {
       if (s_blanked) {                      // first press only wakes the screen
         s_blanked = false;
         uiInputSuppressUntilRelease();

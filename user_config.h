@@ -187,9 +187,8 @@
 // this, the Nano R4 Wire library stays stuck after a disturbed transfer, the
 // screen freezes and the SHT40 cannot be read any more until a reset.
 #define I2C_RECOVERY        true
-// The whole frame is re-sent this often (same content, so it is invisible);
-// this repairs pixels that a disturbed transfer may have garbled.
-#define UI_FULL_REFRESH_MS  5000
+// (The screen re-sends one unchanged 8-pixel row with every frame, in rotation:
+// invisible, and it repairs pixels that a disturbed transfer may have garbled.)
 // The display's own settings (orientation, multiplex, offset, contrast, ...)
 // are re-sent this often, WITHOUT switching it off or clearing it, so nothing
 // is visible. This repairs a setting that a disturbance changed without an
