@@ -460,7 +460,7 @@ static __attribute__((noinline)) const __FlashStringHelper* itemLabel(MenuItem i
     case MI_TIMER:       return F("Timer");
     case MI_CAL_HEATER:  return F("Autocal. heater");
     case MI_CAL_BOX:     return F("Autocal. box");
-    case MI_SENSORS:     return F("Sensor info");
+    case MI_SENSORS:     return F("Info");
     case MI_BACK:        return F("Back");
     default:             return F("");
   }
@@ -975,7 +975,7 @@ static void drawEdit() {
 }
 
 static void drawSensors() {
-  drawHeader(F("SENSORS"), F("SEL=back"));
+  drawHeader(F("INFO"), F("SEL=back"));
   bool shtOk = climate.shtOk;
   char buf[16];
 

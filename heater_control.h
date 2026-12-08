@@ -46,7 +46,7 @@ float tuneRelaySetpoint();
 unsigned long tunePhaseElapsedS();
 const char* tuneResultText();   // short text for the IDLE header after a run
 
-// Active gains (for Sensor info / logging)
+// Active gains (for the Info page / logging)
 void heaterGains(float &boxKp, float &boxKi, float &outKp, float &outKi);
 bool heaterGainsCalibrated();   // any loop
 bool heaterOutletCalibrated();
