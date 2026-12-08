@@ -10,12 +10,30 @@ SSD1306 display is selected automatically (the SH1107 does not fit its RAM).
 `boardName()` returns the detected board ("Arduino Nano", ...); the boot log prints it.
 To choose the board by hand instead, set `BOARD_AUTO_DETECT false` in `user_config.h`.
 
+## I2C robustness and watchdog
+
+The display, the SHT40 and the LED expander share one I2C bus that runs over the
+65 cm HMI cable, next to fans, heater and printers. Interference on that cable
+used to garble the screen and could freeze it (the Nano R4 Wire library stays
+stuck after a disturbed transfer). Settings in `user_config.h`:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `I2C_CLOCK_HZ` | 100000 | I2C clock. 100 kHz is far more forgiving over the long cable than 400 kHz. |
+| `I2C_RECOVERY` | true | After any failed transfer: free the bus (up to 9 clock pulses + STOP), restart the I2C hardware, set up the SHT40 and LED expander again, and re-initialise the display if the display itself had the error. At most once per second; logged as `[I2C] Bus error: bus recovery`. |
+| `UI_FULL_REFRESH_MS` | 5000 | The screen only sends the 8-pixel rows that changed (keeps the UI responsive at 100 kHz); this often the whole frame is re-sent. Same content, so it is invisible, and it repairs pixels a disturbance garbled. |
+| `WATCHDOG_ENABLE` / `WATCHDOG_MS` | true / 4000 | Nano R4 and Nano ESP32: hardware watchdog. If `loop()` stops for 4 s, the board resets (heater off) and starts again. |
+| `WATCHDOG_AVR` | false | Same on the classic Nano. Off by default: Nanos with the old bootloader (many clones) get stuck in a reset loop after a watchdog reset. Enable only with the new (Optiboot) bootloader. |
+
+Hardware still matters most: the bus is pulled up to only 3.3V, the fans have no
+flyback diode, and SDA and SCL run side by side in the cable.
+
 ## Building for the classic Arduino Nano (ATmega328P)
 
 Select **Tools > Board > Arduino Nano** (ATmega328P) and compile; no edits needed.
 
 Size with the default settings (Arduino IDE, board "Arduino Nano", ATmega328P):
-about 27.3 KB of the 30 KB program memory (~89 %) and 0.84 KB of the 2 KB RAM.
+about 27.3 KB of the 30 KB program memory (~89 %) and 0.88 KB of the 2 KB RAM.
 With `SERIAL_LOG_VERBOSE 1` (full serial log) it still fits at ~98 %.
 
 Required library: **GyverPID** only (header-only). The Nano build does not use

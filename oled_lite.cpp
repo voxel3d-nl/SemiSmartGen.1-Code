@@ -45,10 +45,11 @@ void OledLite::sendCommands(const uint8_t *cmds, uint8_t n) {
 }
 
 void OledLite::begin(bool rotate180) {
-  liteI2cInit(400000UL);
+  liteI2cInit();                   // I2C_CLOCK_HZ (user_config.h); no-op if already running
   sendCommands(OLED_INIT, sizeof(OLED_INIT));
   if (rotate180) sendCommands(OLED_ROTATE_180, sizeof(OLED_ROTATE_180));
-  firstPage();                     // clear the display RAM
+  _full = true;                    // clear the whole display RAM
+  firstPage();
   while (nextPage()) {}
   sendCommands(OLED_ON, sizeof(OLED_ON));
 }
@@ -62,7 +63,20 @@ void OledLite::firstPage() {
 }
 
 bool OledLite::nextPage() {
-  // Send this band: set start line / column 0 / page, then the 128 data bytes
+  // Checksum of this band (rotate + add): skip the transfer if it is unchanged
+  uint16_t sum = 0;
+  for (uint8_t i = 0; i < OLED_W; i++) sum = (uint16_t)((sum << 1) | (sum >> 15)) + _buf[i];
+  if (_full || sum != _sum[_page]) {
+    _sum[_page] = sum;
+    sendBand();
+  }
+  if (++_page >= OLED_H / 8) { _full = false; return false; }
+  memset(_buf, 0, sizeof(_buf));
+  return true;
+}
+
+void OledLite::sendBand() {
+  // Set start line / column 0 / page, then the 128 data bytes
   liteI2cBeginWrite(OLED_I2C_ADDR);
   liteI2cSend(0x00);                   // commands follow
   liteI2cSend(0x40);                   // start line 0
@@ -74,10 +88,6 @@ bool OledLite::nextPage() {
   liteI2cSend(0x40);                   // data follows
   for (uint8_t i = 0; i < OLED_W; i++) liteI2cSend(_buf[i]);
   liteI2cStop();
-
-  if (++_page >= OLED_H / 8) return false;
-  memset(_buf, 0, sizeof(_buf));
-  return true;
 }
 
 // ----------------------------------------------------------------------------

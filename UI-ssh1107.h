@@ -27,6 +27,8 @@
 #include "control.h"
 #include "dryer_settings.h"
 #include "heater_control.h"
+#include "i2c_lite.h"
+#include "ui_refresh.h"
 
 #if USE_BOARD_NANO
   #error "The SH1107 128x128 UI needs a Nano R4 or Nano ESP32 (2 KB frame buffer). Use the SSD1306 on a classic Nano."
@@ -81,17 +83,20 @@
 #define FOOT_LINE_Y   115
 #define FOOT_TEXT_Y   125
 
+static uint8_t s_dispAddr = 0x3C;
+
 static void displayBegin() {
   // SH1107 modules ship at 0x3C or 0x3D: use whichever answers.
-  Wire.begin();
+  // (Wire was started in setup() / by the bus recovery, with I2C_CLOCK_HZ.)
   uint8_t addr = 0x3C;
   Wire.beginTransmission(0x3C);
   if (Wire.endTransmission() != 0) {
     Wire.beginTransmission(0x3D);
     if (Wire.endTransmission() == 0) addr = 0x3D;
   }
+  s_dispAddr = addr;
   u8g2.setI2CAddress(addr * 2);   // U8g2 uses the 8-bit address
-  u8g2.setBusClock(400000);       // full 2 KB frame in ~50 ms
+  u8g2.setBusClock(I2C_CLOCK_HZ); // user_config.h (100 kHz: robust over the HMI cable)
   u8g2.begin();
   Serial.print(F("[DISPLAY] SH1107 128x128 UI initialized at 0x"));
   Serial.println(addr, HEX);
@@ -1249,11 +1254,36 @@ static void handleEvent(UiEvent ev, unsigned long now) {
 // ============================================================================
 // PUBLIC API (called from semismart.ino / control.cpp)
 // ============================================================================
+static bool s_fullRefresh = true;          // send the whole next frame
+static bool s_displayError = false;        // the display failed: re-initialise it (bus recovery)
+
+// Draw and send one frame. Only the changed 8-pixel rows are sent; every
+// UI_FULL_REFRESH_MS the whole frame is re-sent (invisible, repairs garbled pixels).
 static void render(unsigned long now) {
-  u8g2.firstPage();
-  do {
-    if (!s_blanked) drawFrame(now);
-  } while (u8g2.nextPage());
+  static unsigned long lastFull = 0;
+  if (now - lastFull >= UI_FULL_REFRESH_MS) { lastFull = now; s_fullRefresh = true; }
+  bool errBefore = liteI2cErrorPending();
+  u8g2.clearBuffer();
+  if (!s_blanked) drawFrame(now);
+  uiSendChangedRows(u8g2, s_fullRefresh);
+  s_fullRefresh = false;
+  // U8g2 does not report I2C errors, so check that the display still answers.
+  // A failed transfer during this frame or a failed probe = display error: the
+  // bus recovery in loop() then also initialises the display again.
+  bool probeOk = liteI2cProbe(s_dispAddr);
+  if (!probeOk || (!errBefore && liteI2cErrorPending())) s_displayError = true;
+}
+
+// After an I2C bus recovery (semismart.ino). Only if the display itself had an
+// error: initialise it again (its settings may have been garbled; this blanks
+// it for a moment). In any case the whole next frame is sent.
+void uiAfterBusRecovery() {
+  if (s_displayError) {
+    s_displayError = false;
+    displayBegin();
+  }
+  s_fullRefresh = true;
+  s_dirty = true;
 }
 
 bool uiInit() {

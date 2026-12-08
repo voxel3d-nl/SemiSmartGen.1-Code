@@ -94,6 +94,7 @@ extern bool sht4ReadValid(sensors_event_t* hum, sensors_event_t* temp);   // = c
 // ============================================================================
 void initControlPins();
 void initSensors();
+void sensorsI2cRestart();   // after an I2C bus recovery: start the SHT40 again
 void updateSensors();                    // read SHT40 + NTC into `climate` (call every 100 ms, before the logic below)
 void runDehumidificationLogic(unsigned long &cooldownStartTimeRef, unsigned long &bootTestStartTimeRef);
 bool checkSafetyShutdown();

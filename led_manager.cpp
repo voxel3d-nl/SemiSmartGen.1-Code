@@ -5,6 +5,7 @@
 #include <Arduino.h>
 #if BOARD_HAS_LED_MANAGER && LED_MANAGER_ENABLED
 #include <Wire.h>
+#include "i2c_lite.h"   // liteI2cNoteError()
 #endif
 
 #if BOARD_HAS_LED_MANAGER
@@ -22,8 +23,9 @@ LEDState ledState = {
   .enabled = true
 };
 
+static uint8_t lastPhysicalOut = 0xFF;   // 0xFF = unknown: send on the next update
+
 static void writeExpanderRGB(uint8_t r, uint8_t g, uint8_t b) {
-  static uint8_t lastPhysicalOut = 0xFF;
 #if LED_MANAGER_ENABLED
   uint8_t outVal = 0;
   // Apply thresholding for digital TCA6408A MOSFET outputs
@@ -35,8 +37,8 @@ static void writeExpanderRGB(uint8_t r, uint8_t g, uint8_t b) {
     Wire.beginTransmission(TCA6408A_ADDR);
     Wire.write(0x01); // Output Port Register
     Wire.write(outVal);
-    Wire.endTransmission();
-    lastPhysicalOut = outVal;
+    if (Wire.endTransmission() == 0) lastPhysicalOut = outVal;
+    else liteI2cNoteError();          // -> I2C bus recovery in loop(), then sent again
   }
 #endif
 
@@ -45,6 +47,8 @@ static void writeExpanderRGB(uint8_t r, uint8_t g, uint8_t b) {
   }
 }
 
+// Also called after an I2C bus recovery: configure the expander again and
+// re-send the current colour on the next update.
 void initLEDs() {
 #if LED_MANAGER_ENABLED
   // Configure TCA6408A expander outputs for 24V RGB strip driver channels
@@ -52,6 +56,7 @@ void initLEDs() {
   Wire.write(0x03); // Configuration Register
   Wire.write(0x00); // Set all pins as OUTPUT
   Wire.endTransmission();
+  lastPhysicalOut = 0xFF;
 #endif
 
   if (LED_PIN >= 0) {
