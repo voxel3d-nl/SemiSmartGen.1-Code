@@ -32,7 +32,7 @@ Info stays open until SELECT (set `UI_SENSOR_INFO_TIMEOUT 1` in ui.h to time it 
 - Start is refused while a safety fault is active; the FAULT page replaces the main screen.
 
 ## Files
-- New: `ui.cpp/.h` (screens + navigation), `ui_input.cpp/.h` (debounce, combo, hold, repeat),
+- New: `ui.cpp/.h` (screens + navigation), `ui_input.cpp/.h` (debounce, hold, repeat),
   `dryer_settings.cpp/.h` (limits + EEPROM at address 760).
 - Removed: `display.cpp/.h`, `display_helpers.cpp/.h` (SH1107 support dropped; SSD1306 only).
 - Changed: `control.cpp/.h` (button code removed; start/stop API; mode logic; PWM tracking),

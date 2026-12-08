@@ -20,8 +20,9 @@
 // ============================================================================
 
 #include <Arduino.h>
+#include "user_config.h"   // I2C_CLOCK_HZ
 
-void liteI2cInit(uint32_t clockHz = 400000UL);   // safe to call more than once
+void liteI2cInit(uint32_t clockHz = I2C_CLOCK_HZ);   // safe to call more than once
 
 // Streamed write: liteI2cBeginWrite(addr), any number of liteI2cSend(), then liteI2cStop().
 // After a failed step the following calls do nothing and liteI2cStop() returns false.
@@ -34,5 +35,22 @@ bool liteI2cRead(uint8_t addr, uint8_t *data, uint8_t len);
 
 // true if a device acknowledges its address (for bus scans).
 bool liteI2cProbe(uint8_t addr);
+
+// ---- Error tracking and bus recovery ----------------------------------------
+// Every failed transfer (no ACK, timeout, driver error) sets an error flag;
+// code that talks to the bus directly with Wire can report its own failures
+// with liteI2cNoteError(). loop() checks the flag with liteI2cTakeError()
+// (returns it and clears it) and then recovers with liteI2cBusRecover().
+void liteI2cNoteError();
+bool liteI2cTakeError();
+bool liteI2cErrorPending();   // same flag, without clearing it
+// Free a stuck bus and restart the I2C hardware:
+//  - stop the I2C peripheral,
+//  - up to 9 clock pulses on SCL until a device that holds SDA low lets go,
+//  - a STOP condition,
+//  - start the I2C peripheral again (same clock, same timeouts).
+// SDA/SCL are only ever pulled low or released (open drain), never driven
+// high: the bus is pulled up to 3.3V and the SHT40 is a 3.3V part.
+void liteI2cBusRecover();
 
 #endif

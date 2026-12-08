@@ -12,8 +12,16 @@
 #include "dryer_settings.h"
 #include "i2c_lite.h"
 #include "heater_control.h"
+#include "watchdog.h"
 #if BOARD_HAS_LED_MANAGER
 #include "led_manager.h"
+#endif
+
+#if WATCHDOG_AVR && defined(__AVR__)
+// Classic Nano: after a watchdog reset the watchdog stays switched on (with
+// the shortest timeout), so switch it off first thing, before setup().
+void wdtOffAtBoot() __attribute__((naked, used, section(".init3")));
+void wdtOffAtBoot() { MCUSR = 0; wdt_disable(); }
 #endif
 
 static unsigned long s_cooldownStartTimeRef = 0;
@@ -38,14 +46,12 @@ void setup() {
 #endif
 
   LOG_INFO(Serial.println(F("[BOOT] Initializing I2C bus...")));
+  // I2C at I2C_CLOCK_HZ (user_config.h). Classic Nano: lean polling driver
+  // (i2c_lite), no Wire library. Other boards: Wire with a 25 ms timeout.
+  liteI2cInit();
 #if defined(ESP32)
-  Wire.begin(I2C_SDA, I2C_SCL);
-  Wire.setTimeOut(100);
   EEPROM.begin(2048);
-#elif defined(__AVR__)
-  liteI2cInit();          // classic Nano: lean polling I2C driver (i2c_lite), no Wire library
-#else
-  Wire.begin();
+#elif !defined(__AVR__)
   #if BOARD_HAS_EMULATED_EEPROM
     #if defined(ESP8266)
       EEPROM.begin(2048);
@@ -80,9 +86,39 @@ void setup() {
 #endif
 
   serialLogPrintln("[BOOT] Setup complete. System ready.");
+  watchdogBegin();   // from here on, loop() must run at least every WATCHDOG_MS
+}
+
+// ----------------------------------------------------------------------------
+// I2C bus recovery (I2C_RECOVERY in user_config.h)
+// A failed transfer anywhere (display, SHT40, LED expander) sets an error flag.
+// Here the bus is freed and restarted and the devices on it are set up again,
+// so a disturbance costs one garbled frame instead of a frozen screen.
+// At most once per second, so a missing device cannot keep the loop busy.
+// ----------------------------------------------------------------------------
+static void i2cRecoverIfNeeded(unsigned long now) {
+#if I2C_RECOVERY
+  static uint16_t lastRecovery = 0;                    // ms, low 16 bits are enough here
+  static uint8_t logSkip = 0;
+  if ((uint16_t)((uint16_t)now - lastRecovery) < 1000) return;   // flag stays set: handled next time
+  if (!liteI2cTakeError()) return;
+  lastRecovery = (uint16_t)now;
+  if (logSkip == 0) Serial.println(F("[I2C] Bus error: bus recovery"));
+  if (++logSkip >= 10) logSkip = 0;                    // log every 10th recovery
+  liteI2cBusRecover();      // invisible: ~1 ms
+  uiAfterBusRecovery();     // re-initialises the display only if it had the error
+  sensorsI2cRestart();
+  #if BOARD_HAS_LED_MANAGER
+  initLEDs();
+  #endif
+  liteI2cTakeError();   // errors during the re-initialisation itself: try again next time
+#else
+  (void)now;
+#endif
 }
 
 void loop() {
+  watchdogKick();
   unsigned long now = millis();
 
   // OLED UI: polls the 3 buttons every 10 ms and redraws when needed
@@ -106,6 +142,8 @@ void loop() {
     runDehumidificationLogic(s_cooldownStartTimeRef, s_bootTestStartTime);
   }
 
+  i2cRecoverIfNeeded(now);
+
 #if BOARD_HAS_LED_MANAGER
   // LEDs only need refresh every 30ms
   static unsigned long lastLedTime = 0;
@@ -126,5 +164,3 @@ void loop() {
     lastStatusPrint = millis();
   }
 }
-
-// [AUTOFIX REL-02] Remediated "Static Code Rules & Compiler Diagnostics Zero-Blocker Gate (0 critical errors active)" (2026-11-09 19:37:54)

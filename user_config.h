@@ -136,6 +136,12 @@
 //  - at MAX the heater is switched off hard, and stays off until the air is 5 C cooler
 //  - at MAX + 15 C a safety fault (E-stop) is raised
 #define HEATER_OUTLET_MAX_C     75.0f
+
+// Supply voltage of the NTC divider (main board 5V rail), in mV. Only used on
+// the Nano ESP32: its ADC measures against ~3.1 V instead of this 5 V, so the
+// reading is converted via calibrated millivolts. (The classic Nano and the
+// Nano R4 run at 5V themselves: their reading is ratiometric and needs no value.)
+#define NTC_SUPPLY_MV           5000
 #define HEATER_OUTLET_MARGIN_C  3.0f
 // Outlet PI loop: default gains, until "Autocalibrate heater" has been run.
 #define HEATER_OUTLET_KP        8.0f
@@ -149,6 +155,34 @@
 #if USE_DISPLAY_SH1107 && USE_BOARD_NANO
   #error "The SH1107 128x128 display needs a Nano R4 or Nano ESP32 (not enough RAM on the classic Nano)."
 #endif
+
+// ============================================================================
+// I2C bus robustness (display + SHT40 + LED expander share one bus that runs
+// over the 65 cm HMI cable, next to fans, heater and printers)
+// ============================================================================
+// 100 kHz is much more forgiving over the long cable than 400 kHz. The UI only
+// sends the parts of the screen that changed, so it stays responsive.
+#define I2C_CLOCK_HZ        100000UL
+// After a failed I2C transfer: free the bus (9 clock pulses + STOP), restart
+// the I2C hardware and re-initialise display, SHT40 and LED expander. Without
+// this, the Nano R4 Wire library stays stuck after a disturbed transfer, the
+// screen freezes and the SHT40 cannot be read any more until a reset.
+#define I2C_RECOVERY        true
+// The whole frame is re-sent this often (same content, so it is invisible);
+// this repairs pixels that a disturbed transfer may have garbled.
+#define UI_FULL_REFRESH_MS  5000
+// The display's own settings (orientation, multiplex, offset, contrast, ...)
+// are re-sent this often, WITHOUT switching it off or clearing it, so nothing
+// is visible. This repairs a setting that a disturbance changed without an
+// I2C error being noticed (e.g. a shifted or mirrored picture). 0 = off.
+#define DISPLAY_SETTINGS_REFRESH_MS  30000
+// Hardware watchdog: resets the board (heater off) if loop() stops running.
+#define WATCHDOG_ENABLE     true     // Nano R4 / Nano ESP32
+#define WATCHDOG_MS         4000
+// Classic Nano: off by default. Nanos with the OLD bootloader (many clones)
+// end up in an endless reset loop after a watchdog reset. Only enable this
+// if your Nano has the new (Optiboot) bootloader.
+#define WATCHDOG_AVR        false
 
 #define USE_GPIO_INTERFACE true
 #if BOARD_HAS_LED_MANAGER

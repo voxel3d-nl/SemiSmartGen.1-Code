@@ -38,12 +38,21 @@ class OledLite {
 public:
   // Initialise the controller and clear the screen. rotate180 = mount upside down.
   void begin(bool rotate180 = false);
-  void setBusClock(uint32_t) {}            // the I2C clock is set by i2c_lite (400 kHz)
+  void setBusClock(uint32_t) {}            // the I2C clock is set by i2c_lite (I2C_CLOCK_HZ)
 
   // Page loop, as in U8g2:  firstPage(); do { draw... } while (nextPage());
   // The whole picture is drawn 8 times, once for each 8-pixel-high band.
+  // A band is only sent to the display if it changed since the last frame
+  // (checksum per band): at 100 kHz a full frame takes ~95 ms, a changing
+  // number only a few ms.
   void firstPage();
   bool nextPage();
+  // Send every band of the next frame, changed or not (repairs pixels that a
+  // disturbed transfer garbled; same content, so nothing visible happens).
+  void forceFullRefresh() { _full = true; }
+  // Re-send the controller settings of begin() WITHOUT "display off" and
+  // without clearing it: invisible, repairs settings a disturbance changed.
+  void refreshSettings(bool rotate180 = false);
 
   void setFont(const uint8_t *font);
   void setFontMode(uint8_t) {}             // text is always transparent
@@ -83,6 +92,7 @@ private:
   int16_t text(int16_t x, int16_t y, const char *s, bool draw);
   void decodeGlyph(Decoder &d, int16_t x, int16_t y, uint8_t w, uint8_t h);
   void sendCommands(const uint8_t *cmds, uint8_t n);   // cmds in flash
+  void sendBand();                                     // current page -> display
 
   // No initialisers (zeroed RAM; begin()/firstPage() set what matters) - a
   // constructor would cost flash on the Nano.
@@ -91,6 +101,8 @@ private:
   uint8_t _color;             // 0 at start-up; the UI sets the colour before drawing
   const uint8_t *_font;
   FontInfo _fi;
+  uint16_t _sum[OLED_H / 8];  // checksum of each band as last sent
+  bool _full;                 // send all bands of the current frame
 };
 
 #endif  // OLED_LITE

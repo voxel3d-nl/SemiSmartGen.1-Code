@@ -297,6 +297,13 @@ static bool sht4Start() {
   return sht4Initialized;
 }
 
+// After an I2C bus recovery (semismart.ino): start the SHT40 again. If it does
+// not answer yet, updateSensors() keeps retrying every SHT4X_RETRY_MS.
+void sensorsI2cRestart() {
+  bool errBefore = liteI2cErrorPending();
+  if (!sht4Start() && !errBefore) liteI2cTakeError();   // not found: no reason for another bus recovery
+}
+
 void initSensors() {
   // Attempt initialization on the I2C bus (second try after a probe, as before)
   if (!sht4Start()) {
@@ -338,13 +345,18 @@ void updateSensors() {
   // Lost or never found: retry every 2 s
   if (!sht4Initialized && (lastRetry == 0 || millis() - lastRetry > SHT4X_RETRY_MS)) {
     lastRetry = millis();
+    bool errBefore = liteI2cErrorPending();
     if (sht4Start()) Serial.println(F("[SENSOR] SHT4x recovered"));
+    else if (!errBefore) liteI2cTakeError();   // sensor (still) not found: not a bus error
   }
 
   bool ok = false;
   if (sht4Initialized) {
     ok = sht4.read(climate.boxTemp, climate.boxHum);
-    if (!ok) sht4Initialized = false;   // failed read: re-initialise (above) on the next steps
+    if (!ok) {
+      sht4Initialized = false;          // failed read: re-initialise (above) on the next steps
+      liteI2cNoteError();               // a working sensor stopped answering: bus recovery in loop()
+    }
   }
 
   if (ok) {

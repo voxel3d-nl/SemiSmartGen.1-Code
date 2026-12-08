@@ -42,15 +42,28 @@ int readNTC_ADC() {
 #endif
   int samples[NUM_SAMPLES];
   for (uint8_t i = 0; i < NUM_SAMPLES; ++i) {
-    int raw = analogRead(NTC_PIN);
 #if defined(ESP32)
+    // The NTC divider runs from 5V, but the ESP32 ADC measures against ~3.1 V
+    // (11 dB attenuation), not 5V. Using analogRead() directly read ~1.6x too
+    // high (25 C showed ~36 C, 60 C ~79 C). So read calibrated millivolts and
+    // convert them to the 12-bit 0..5V scale the NTC table expects.
+    uint32_t mv = analogReadMilliVolts(NTC_PIN);
     // Retry briefly if ADC2 (A7/GPIO14) returns 0
-    for (uint8_t r = 0; r < 3 && raw == 0; ++r) {
+    for (uint8_t r = 0; r < 3 && mv == 0; ++r) {
       delayMicroseconds(10);
-      raw = analogRead(NTC_PIN);
+      mv = analogReadMilliVolts(NTC_PIN);
+    }
+    int raw;
+    if (mv >= 3000) {
+      // ADC at its limit (> ~100 C or NTC shorted): report full scale, so the
+      // short / over-temperature checks see it (they could never trigger before).
+      raw = 4095;
+    } else {
+      raw = (int)((mv * 4095UL + NTC_SUPPLY_MV / 2) / NTC_SUPPLY_MV);
     }
 #else
-    raw = raw << 2; // Scale 10-bit ADC (Nano / Nano R4) to 12-bit range
+    int raw = analogRead(NTC_PIN);
+    raw = raw << 2; // Scale 10-bit ADC (Nano / Nano R4) to 12-bit range (ratiometric: 5V = 4092)
 #endif
     samples[i] = raw;
 #if !USE_BOARD_NANO
