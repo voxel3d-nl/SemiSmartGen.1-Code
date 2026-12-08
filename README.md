@@ -26,6 +26,9 @@ stuck after a disturbed transfer). Settings in `user_config.h`:
 | `WATCHDOG_ENABLE` / `WATCHDOG_MS` | true / 4000 | Nano R4 and Nano ESP32: hardware watchdog. If `loop()` stops for 4 s, the board resets (heater off) and starts again. |
 | `WATCHDOG_AVR` | false | Same on the classic Nano. Off by default: Nanos with the old bootloader (many clones) get stuck in a reset loop after a watchdog reset. Enable only with the new (Optiboot) bootloader. |
 
+If the log shows `[SENSOR] WARNING: SHT4x (0x44) not responding`, check the
+HMI cable, the I2C pull-ups and the 3.3V supply of the HMI board.
+
 Hardware still matters most: the bus is pulled up to only 3.3V, the fans have no
 flyback diode, and SDA and SCL run side by side in the cable.
 

@@ -313,7 +313,7 @@ void initSensors() {
       LOG_INFO(Serial.println(F("[SENSOR] SHT4x acknowledged at 0x44; re-verifying communication.")));
       if (sht4Start()) LOG_INFO(Serial.println(CTRL_FSTR(STR_SHT4X_OK)));
     } else {
-      Serial.println(F("[SENSOR] WARNING: SHT4x not responding (0x44): check pull-ups / 3V3"));
+      Serial.println(F("[SENSOR] WARNING: SHT4x (0x44) not responding"));
     }
   } else {
     LOG_INFO(Serial.println(CTRL_FSTR(STR_SHT4X_OK)));
@@ -404,11 +404,58 @@ void checkPrinterSync(unsigned long &cooldownStartTimeRef) {
   }
 }
 
-// ============================================================================
-// ADAPTIVE FAN SPEED PROFILING
-// The fan ramps towards its target at 255 counts per 2 s (one step per 50 ms).
-// Fixed point: fan8 is the duty * 256, so the 6.375 counts/step need no floats.
-// ============================================================================
+// ----------------------------------------------------------------------------
+// Adaptive ON fan (FAN_ADAPT in user_config.h)
+//   down: heater at its duty cap AND outlet more than FAN_ADAPT_BAND_C below its
+//         target AND not getting warmer for FAN_ADAPT_DELAY_MS (max. 65 s)
+//         -> -2 % every 3 s, not below FAN_ADAPT_MIN_PWM
+//   up:   heater below 90 % of its cap OR outlet within 1 C of its target
+//         -> +4 % every 3 s, up to FAN_SPEED_PWM
+//   else: hold
+// The fan only slows down while the heater is already at full power; the moment
+// the outlet loop backs the heater off, the fan speeds up again. That is the
+// opposite direction of the old runaway, so it settles instead.
+// During autocalibration the fan stays at FAN_SPEED_PWM (constant conditions).
+// ----------------------------------------------------------------------------
+static uint8_t s_onFan = FAN_SPEED_PWM;
+
+static uint8_t adaptiveOnFan(int heaterOutput) {
+#if FAN_ADAPT
+  // Whole degrees and 16-bit ms timers (all intervals < 65 s): small on the classic Nano.
+  const int16_t OUT_SP = (int16_t)(HEATER_OUTLET_MAX_C - HEATER_OUTLET_MARGIN_C);   // outlet target
+  const int16_t STEP = 5;                          // ~2 % of 255
+  static uint16_t starvedSince = 0, lastStep = 0;
+  static bool starvedRun = false;
+  static int16_t refNtc = 0;
+  uint16_t now = (uint16_t)millis();
+  int16_t ntc = (int16_t)climate.ntc;   // (no valid reading = sensor fault = heater off, never at its cap)
+  bool atCap = heaterOutput >= MAX_HEATER_PWM - 2;
+  bool starved = atCap && ntc < OUT_SP - (int16_t)FAN_ADAPT_BAND_C;
+  // "Can't reach" = starved and NOT getting warmer: the timer restarts whenever
+  // the outlet has climbed another degree (a slow warm-up is not a reason).
+  if (!starved) starvedRun = false;
+  else if (!starvedRun || ntc > refNtc) { starvedRun = true; starvedSince = now; refNtc = ntc; }
+  if (tuneActive()) { s_onFan = FAN_SPEED_PWM; starvedRun = false; return s_onFan; }
+  if ((uint16_t)(now - lastStep) < 3000U) return s_onFan;
+  lastStep = now;
+  int16_t f = s_onFan;
+  if (heaterOutput < (MAX_HEATER_PWM * 9) / 10 || ntc >= OUT_SP - 1) f += 2 * STEP;          // up
+  else if (starvedRun && (uint16_t)(now - starvedSince) >= (uint16_t)FAN_ADAPT_DELAY_MS) f -= STEP;  // down
+  if (f > FAN_SPEED_PWM) f = FAN_SPEED_PWM;
+  if (f < FAN_ADAPT_MIN_PWM) f = FAN_ADAPT_MIN_PWM;
+#if SERIAL_LOG_VERBOSE
+  if (f != s_onFan && (f == FAN_SPEED_PWM || s_onFan == FAN_SPEED_PWM))
+    Serial.println(f == FAN_SPEED_PWM ? F("[FAN] Outlet at target: fan back at full speed")
+                                      : F("[FAN] Full heater can't reach the outlet target: slowing the fan"));
+#endif
+  s_onFan = (uint8_t)f;
+  return s_onFan;
+#else
+  (void)heaterOutput;
+  return FAN_SPEED_PWM;
+#endif
+}
+
 __attribute__((noinline)) void updateFanSpeed(int heaterOutput, unsigned long cooldownStartTimeRef) {
   static uint16_t fan8 = 0;                 // current fan duty * 256
   static unsigned long lastFanUpdate = 0;
@@ -419,18 +466,20 @@ __attribute__((noinline)) void updateFanSpeed(int heaterOutput, unsigned long co
     targetFan = 255;
     if (millis() - cooldownStartTimeRef > COOLDOWN_FAN_MS) isCooldown = false;
   } else if (currentSystemState == SYSTEM_ON) {
-    // Fan at full speed the whole time, only the heater is regulated. (It used to
-    // follow the heater duty: when the outlet loop reduced the heater, the fan
-    // slowed down too, the outlet air got hotter with less airflow, the heater was
-    // cut further... and the outlet ran into the NTC over-temperature fault.)
-    targetFan = FAN_SPEED_PWM;
-    (void)heaterOutput;
+    // Fan at full speed; only the heater is regulated. (It used to follow the
+    // heater duty: when the outlet loop reduced the heater, the fan slowed down
+    // too, the outlet air got hotter with less airflow, the heater was cut
+    // further... and the outlet ran into the NTC over-temperature fault.)
+    // Exception: adaptiveOnFan() slows it down when even full heater power can't
+    // bring the outlet air to its target.
+    targetFan = adaptiveOnFan(heaterOutput);
   } else if (currentSystemState == SYSTEM_STEALTH) {
     targetFan = 60;
   } else if (currentSystemState == SYSTEM_STANDBY) {
     // 15 s of air circulation every 5 min 15 s
     targetFan = (millis() % 315000UL < 15000UL) ? 102 : 0;
   }
+  if (currentSystemState != SYSTEM_ON || isCooldown) s_onFan = FAN_SPEED_PWM;   // next run starts at full speed
   // Below FAN_MIN_SPEED the fan may stall: any running target is at least that.
   if (targetFan > 0 && targetFan < FAN_MIN_SPEED) targetFan = FAN_MIN_SPEED;
   unsigned long now = millis();

@@ -106,6 +106,19 @@
 // outlet air (NTC) cool and spreads the heat through the box.
 #define FAN_SPEED_PWM 255
 
+// Adaptive fan (ON mode). The fan normally runs at FAN_SPEED_PWM. Only when the
+// heater is at full power (its duty cap) and the outlet air (NTC) still stays
+// more than FAN_ADAPT_BAND_C below its target (HEATER_OUTLET_MAX_C - margin)
+// for FAN_ADAPT_DELAY_MS, the fan slows down step by step - not below
+// FAN_ADAPT_MIN_PWM - so the air passes the heater more slowly and gets warmer.
+// As soon as the heater backs off, or the outlet gets within 1 C of its target,
+// the fan speeds up again. (Slowing down only while the heater is at full power
+// means it can never run away like the old fan-follows-heater logic.)
+#define FAN_ADAPT            true
+#define FAN_ADAPT_MIN_PWM    128      // lowest adaptive fan duty (128 = 50 %)
+#define FAN_ADAPT_BAND_C     3.0f     // "can't reach": outlet this far below its target
+#define FAN_ADAPT_DELAY_MS   60000UL  // ...for this long, max. 65000 (a normal warm-up is not a reason)
+
 // ============================================================================
 // Fan start-up
 // Many fans don't start turning at a low PWM duty, but keep turning once they
