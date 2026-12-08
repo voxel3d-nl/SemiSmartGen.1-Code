@@ -136,6 +136,12 @@
 //  - at MAX the heater is switched off hard, and stays off until the air is 5 C cooler
 //  - at MAX + 15 C a safety fault (E-stop) is raised
 #define HEATER_OUTLET_MAX_C     75.0f
+
+// Supply voltage of the NTC divider (main board 5V rail), in mV. Only used on
+// the Nano ESP32: its ADC measures against ~3.1 V instead of this 5 V, so the
+// reading is converted via calibrated millivolts. (The classic Nano and the
+// Nano R4 run at 5V themselves: their reading is ratiometric and needs no value.)
+#define NTC_SUPPLY_MV           5000
 #define HEATER_OUTLET_MARGIN_C  3.0f
 // Outlet PI loop: default gains, until "Autocalibrate heater" has been run.
 #define HEATER_OUTLET_KP        8.0f
