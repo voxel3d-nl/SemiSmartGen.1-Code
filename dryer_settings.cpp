@@ -36,8 +36,19 @@ static inline uint8_t clampU8(int v, int lo, int hi) {
 
 uint8_t settingsBoxTempLimit() {
   int lim = (int)maxSafeChamberTemp - SET_MAXTEMP_MARGIN;
+  // the Max. air temp must still fit SET_AIR_ABOVE_TARGET above the target
+  if (lim > SET_AIR_MAX - SET_AIR_ABOVE_TARGET) lim = SET_AIR_MAX - SET_AIR_ABOVE_TARGET;
   if (lim < SET_TEMP_MIN) lim = SET_TEMP_MIN;
   return (uint8_t)lim;
+}
+
+uint8_t settingsAirTempMin() {
+  int lo = SET_AIR_MIN;
+  if (currentDryMode == DRY_MODE_TARGET_TEMP) {
+    int t = (int)targetTemp + SET_AIR_ABOVE_TARGET;   // targetTemp is whole degrees (clamped above)
+    if (t > lo) lo = t;
+  }
+  return (uint8_t)lo;
 }
 
 // (noinline: one shared copy of the 32-bit divide / multiply, smaller on the Nano)
@@ -50,8 +61,8 @@ __attribute__((noinline)) void settingsSetTimerMinutes(uint16_t minutes) {
 }
 
 void settingsClampAll() {
-  maxAirTemp     = clampU8((int)lroundf(maxAirTemp), SET_AIR_MIN, SET_AIR_MAX);
   targetTemp     = clampU8((int)lroundf(targetTemp), SET_TEMP_MIN, settingsBoxTempLimit());
+  maxAirTemp     = clampU8((int)lroundf(maxAirTemp), settingsAirTempMin(), SET_AIR_MAX);   // after the target
   targetHumidity = clampU8((int)lroundf(targetHumidity), SET_HUM_MIN, SET_HUM_MAX);
 
   uint16_t t = settingsTimerMinutes();
@@ -70,9 +81,9 @@ static StoredSettings snapshot() {
   s.magic      = SETTINGS_MAGIC;
   s.version    = SETTINGS_VERSION;
   s.mode       = (uint8_t)currentDryMode;
-  s.targetHum  = (uint8_t)lroundf(targetHumidity);
-  s.targetTemp = (uint8_t)lroundf(targetTemp);
-  s.maxAir     = (uint8_t)lroundf(maxAirTemp);
+  s.targetHum  = (uint8_t)targetHumidity;   // whole numbers: settingsSave() clamps first
+  s.targetTemp = (uint8_t)targetTemp;
+  s.maxAir     = (uint8_t)maxAirTemp;
   s.reserved   = 0;
   s.timerMin   = settingsTimerMinutes();
   return s;

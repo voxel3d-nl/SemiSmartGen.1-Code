@@ -147,8 +147,9 @@
 // ============================================================================
 // Heater outlet air limit (NTC in the air stream behind the PTC heater)
 // ============================================================================
-// The user sets "Max. air temp" in the UI (45 C .. HEATER_OUTLET_MAX_C, default
-// HEATER_OUTLET_MAX_C). The outlet air never goes above it:
+// The user sets "Max. air temp" in the UI (40 C .. HEATER_OUTLET_MAX_C, default
+// HEATER_OUTLET_MAX_C; in Target Temperature mode at least target + 8 C).
+// The outlet air never goes above it:
 //  - a PI limiter holds the outlet at (Max. air temp - MARGIN) whenever the box loop asks for more heat
 //  - at Max. air temp the heater is switched off hard, and stays off until the air is 5 C cooler
 // HEATER_OUTLET_MAX_C is the hardware limit: the highest Max. air temp the UI allows.

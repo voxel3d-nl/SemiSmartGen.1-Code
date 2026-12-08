@@ -28,9 +28,13 @@
 // ---- Max. air temperature (both modes: heater outlet air, NTC) -------------
 // The hottest air the heater may blow into the box. The outlet loop holds the
 // air HEATER_OUTLET_MARGIN_C below it; the heater switches off at it.
-#define SET_AIR_MIN        45                        // C
+#define SET_AIR_MIN        40                        // C, never lower
 #define SET_AIR_MAX        ((int)HEATER_OUTLET_MAX_C) // hardware limit (user_config.h)
 #define SET_AIR_STEP       1
+// Target Temperature mode: the air must be at least this much hotter than the
+// box target, so the box can actually reach it. Raising the target (or switching
+// to Target Temperature mode) raises the Max. air temp with it if needed.
+#define SET_AIR_ABOVE_TARGET 8
 
 // ---- Timer -----------------------------------------------------------------
 #define SET_TIMER_STEP_MIN     30
@@ -45,6 +49,10 @@
 // Highest box temperature: the top of the Target Temperature range, and what
 // Target Humidity mode heats the box to.
 uint8_t settingsBoxTempLimit();
+
+// Lowest Max. air temp right now: SET_AIR_MIN, and in Target Temperature mode
+// at least targetTemp + SET_AIR_ABOVE_TARGET.
+uint8_t settingsAirTempMin();
 
 // Clamp all live settings into their valid ranges (and the timer to the
 // active mode's limits). Call after changing the mode.

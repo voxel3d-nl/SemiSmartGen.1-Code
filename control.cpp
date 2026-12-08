@@ -346,7 +346,7 @@ void updateSensors() {
   if (!sht4Initialized && (lastRetry == 0 || millis() - lastRetry > SHT4X_RETRY_MS)) {
     lastRetry = millis();
     bool errBefore = liteI2cErrorPending();
-    if (sht4Start()) Serial.println(F("[SENSOR] SHT4x recovered"));
+    if (sht4Start()) { LOG_INFO(Serial.println(F("[SENSOR] SHT4x recovered"))); }
     else if (!errBefore) liteI2cTakeError();   // sensor (still) not found: not a bus error
   }
 
@@ -540,7 +540,7 @@ static __attribute__((noinline)) void beginRun() {
 
 bool startDrying() {
   if (faultActive()) {
-    Serial.println(F("[CONTROL] Start refused: fault"));
+    LOG_INFO(Serial.println(F("[CONTROL] Start refused: fault")));   // the UI shows "Fault!"
     return false;
   }
   settingsClampAll();
@@ -557,7 +557,7 @@ bool startDrying() {
 
 bool startCalibration(bool box) {
   if (faultActive() || currentSystemState == SYSTEM_ON || isBootTestActive()) {
-    Serial.println(F("[CONTROL] Calibration refused"));
+    LOG_INFO(Serial.println(F("[CONTROL] Calibration refused")));    // the UI shows "Not possible"
     return false;
   }
   if (!climate.shtOk || climate.ntc <= -100.0f) return false;

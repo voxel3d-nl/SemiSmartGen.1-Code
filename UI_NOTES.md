@@ -20,8 +20,9 @@ Info stays open until SELECT (set `UI_SENSOR_INFO_TIMEOUT 1` in ui.h to time it 
 - Target hum.: 15-60 %RH (only listed in Hum-mode)
 - Target temp.: box (SHT40) temperature, 30 C - (safety trip `maxSafeChamberTemp` - 3 C) = 57 C
   (only listed in Temp-mode; `UI_HIDE_UNUSED_TARGET 0` shows both)
-- Max air temp: hottest outlet air (NTC) the heater may blow in, both modes, 45 C - HEATER_OUTLET_MAX_C
-  (75 C, default 75 C). The outlet is held 3 C below it; the heater switches off at it.
+- Max air temp: hottest outlet air (NTC) the heater may blow in, both modes, 40 C - HEATER_OUTLET_MAX_C
+  (75 C, default 75 C). In Temp-mode never less than Target temp + 8 C: raising the target (or switching
+  to Temp-mode) raises it with it. The outlet is held 3 C below it; the heater switches off at it.
   (Before settings version 2 this was "Max. temp.", a box limit; an old stored value is not taken over.)
 - Timer: 30 min steps. Hum-mode 0:30-24:00 or Indefinite; Temp-mode 0:30-8:00.
   Changing the timer while ON restarts the countdown from now.

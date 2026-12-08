@@ -516,9 +516,9 @@ static void formatTimer(char* buf, uint16_t minutes) {
 
 static int currentItemValue(MenuItem it) {
   switch (it) {
-    case MI_TARGET_HUM:  return (int)lroundf(targetHumidity);
-    case MI_TARGET_TEMP: return (int)lroundf(targetTemp);
-    case MI_MAX_TEMP:    return (int)lroundf(maxAirTemp);
+    case MI_TARGET_HUM:  return (int)targetHumidity;   // settings are whole numbers
+    case MI_TARGET_TEMP: return (int)targetTemp;
+    case MI_MAX_TEMP:    return (int)maxAirTemp;
     case MI_TIMER:       return (int)settingsTimerMinutes();
     default:             return 0;
   }
@@ -546,7 +546,7 @@ static void editRange(MenuItem it, int &lo, int &hi, int &step) {
   switch (it) {
     case MI_TARGET_HUM:  lo = SET_HUM_MIN;  hi = SET_HUM_MAX;              step = SET_HUM_STEP;  break;
     case MI_TARGET_TEMP: lo = SET_TEMP_MIN; hi = settingsBoxTempLimit();   step = SET_TEMP_STEP; break;
-    case MI_MAX_TEMP:    lo = SET_AIR_MIN;  hi = SET_AIR_MAX;              step = SET_AIR_STEP;  break;
+    case MI_MAX_TEMP:    lo = settingsAirTempMin(); hi = SET_AIR_MAX;      step = SET_AIR_STEP;  break;
     case MI_TIMER:
       step = SET_TIMER_STEP_MIN;
       if (currentDryMode == DRY_MODE_TARGET_HUM) { lo = SET_TIMER_INDEFINITE; hi = SET_TIMER_HUM_MAX_MIN; }
@@ -916,15 +916,15 @@ static void drawOn(unsigned long now) {
   char* p;
   if (currentDryMode == DRY_MODE_TARGET_TEMP) {
     p = putStr(buf, F("Target "));
-    p = putInt(p, lroundf(targetTemp));
+    p = putInt(p, (int)targetTemp);
     p = putStr(p, DEG_C);
   } else {
     p = putStr(buf, F("Dry to "));
-    p = putInt(p, lroundf(targetHumidity));
+    p = putInt(p, (int)targetHumidity);
     p = putChar(p, '%');
   }
   p = putStr(p, F(", air "));
-  p = putInt(p, lroundf(maxAirTemp));
+  p = putInt(p, (int)maxAirTemp);
   putStr(p, DEG_C);
   u8g2.setFont(F_TEXT);
   drawCentered(buf, 48);

@@ -454,7 +454,7 @@ static void editRange(MenuItem it, int &lo, int &hi, int &step) {
   switch (it) {
     case MI_TARGET_HUM:  lo = SET_HUM_MIN;  hi = SET_HUM_MAX;              step = SET_HUM_STEP;  break;
     case MI_TARGET_TEMP: lo = SET_TEMP_MIN; hi = settingsBoxTempLimit();   step = SET_TEMP_STEP; break;
-    case MI_MAX_TEMP:    lo = SET_AIR_MIN;  hi = SET_AIR_MAX;              step = SET_AIR_STEP;  break;
+    case MI_MAX_TEMP:    lo = settingsAirTempMin(); hi = SET_AIR_MAX;      step = SET_AIR_STEP;  break;
     case MI_TIMER:
       step = SET_TIMER_STEP_MIN;
       if (currentDryMode == DRY_MODE_TARGET_HUM) { lo = SET_TIMER_INDEFINITE; hi = SET_TIMER_HUM_MAX_MIN; }

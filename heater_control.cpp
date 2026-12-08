@@ -109,8 +109,8 @@ bool heaterOutletCut(float ntc) {
     }
   } else if (ntc >= maxAirTemp) {
     s_cut = true;
-    Serial.print(F("[HEATER] Outlet air ")); serialPrintFixed1(ntc);
-    Serial.println(F(" C: heater off"));
+    // normal air-limit cut (the UI shows LIM): logged in verbose mode only
+    LOG_INFO(Serial.print(F("[HEATER] Outlet air ")); serialPrintFixed1(ntc); Serial.println(F(" C: heater off")));
   }
   return s_cut;
 }
@@ -315,12 +315,14 @@ bool tuneStart(float boxT, bool box) {
   float sp;
   if (!box) {
     // Heater (outlet air) loop: relay around a point safely below the outlet setpoint
-    sp = clampf(fmaxf(heaterOutletSetpoint() - 9.0f, boxT + 8.0f), 35.0f, heaterOutletSetpoint() - 5.0f);
+    // relay point: 30 C .. outlet setpoint - 5 (>= 32 C, as Max. air temp >= 40)
+    sp = clampf(fmaxf(heaterOutletSetpoint() - 9.0f, boxT + 8.0f), 30.0f, heaterOutletSetpoint() - 5.0f);
     relayBegin(sp, TUNE_OUTLET_HYST);
     s_tune = TUNE_OUTLET;
   } else {
     // Box loop: relay on the SHT40, heat limited by the current outlet loop
-    sp = clampf(boxT + 8.0f, 35.0f, fminf(45.0f, maxAirTemp - 10.0f));   // reachable with the air limit
+    // relay point: 30 C .. 45 C, and reachable with the air limit (Max. air temp - 10 >= 30 C)
+    sp = clampf(boxT + 8.0f, 30.0f, fminf(45.0f, maxAirTemp - 10.0f));
     relayBegin(sp, TUNE_BOX_HYST);
     s_tune = TUNE_BOX;
   }
