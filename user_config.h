@@ -101,6 +101,9 @@
 
 #define DEFAULT_TARGET_HUMIDITY 20.0
 #define DEFAULT_TARGET_TEMP 55.0
+// Fan duty while the dryer is ON (0-255, 255 = 100 %). The fan stays at this
+// speed the whole time; only the heater is regulated. Maximum airflow keeps the
+// outlet air (NTC) cool and spreads the heat through the box.
 #define FAN_SPEED_PWM 255
 
 // ============================================================================

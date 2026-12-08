@@ -419,7 +419,12 @@ __attribute__((noinline)) void updateFanSpeed(int heaterOutput, unsigned long co
     targetFan = 255;
     if (millis() - cooldownStartTimeRef > COOLDOWN_FAN_MS) isCooldown = false;
   } else if (currentSystemState == SYSTEM_ON) {
-    targetFan = (heaterOutput > 89) ? heaterOutput : 89;   // at least 35 %, else follow the heater duty
+    // Fan at full speed the whole time, only the heater is regulated. (It used to
+    // follow the heater duty: when the outlet loop reduced the heater, the fan
+    // slowed down too, the outlet air got hotter with less airflow, the heater was
+    // cut further... and the outlet ran into the NTC over-temperature fault.)
+    targetFan = FAN_SPEED_PWM;
+    (void)heaterOutput;
   } else if (currentSystemState == SYSTEM_STEALTH) {
     targetFan = 60;
   } else if (currentSystemState == SYSTEM_STANDBY) {
