@@ -147,10 +147,12 @@
 // ============================================================================
 // Heater outlet air limit (NTC in the air stream behind the PTC heater)
 // ============================================================================
-// The outlet air never goes above HEATER_OUTLET_MAX_C:
-//  - a PI limiter holds the outlet at (MAX - MARGIN) whenever the box loop asks for more heat
-//  - at MAX the heater is switched off hard, and stays off until the air is 5 C cooler
-//  - at MAX + 15 C a safety fault (E-stop) is raised
+// The user sets "Max. air temp" in the UI (45 C .. HEATER_OUTLET_MAX_C, default
+// HEATER_OUTLET_MAX_C). The outlet air never goes above it:
+//  - a PI limiter holds the outlet at (Max. air temp - MARGIN) whenever the box loop asks for more heat
+//  - at Max. air temp the heater is switched off hard, and stays off until the air is 5 C cooler
+// HEATER_OUTLET_MAX_C is the hardware limit: the highest Max. air temp the UI allows.
+// At HEATER_OUTLET_MAX_C + 15 C a safety fault (E-stop) is raised, whatever the setting.
 #define HEATER_OUTLET_MAX_C     75.0f
 
 // Supply voltage of the NTC divider (main board 5V rail), in mV. Only used on

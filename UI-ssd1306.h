@@ -494,7 +494,7 @@ static __attribute__((noinline)) const __FlashStringHelper* itemLabel(MenuItem i
     case MI_MODE:        return F("Mode");
     case MI_TARGET_HUM:  return F("Target hum.");
     case MI_TARGET_TEMP: return F("Target temp.");
-    case MI_MAX_TEMP:    return F("Max. temp.");
+    case MI_MAX_TEMP:    return F("Max air temp");
     case MI_TIMER:       return F("Timer");
     case MI_CAL_HEATER:  return F("Autocal. heater");
     case MI_CAL_BOX:     return F("Autocal. box");
@@ -518,7 +518,7 @@ static int currentItemValue(MenuItem it) {
   switch (it) {
     case MI_TARGET_HUM:  return (int)lroundf(targetHumidity);
     case MI_TARGET_TEMP: return (int)lroundf(targetTemp);
-    case MI_MAX_TEMP:    return (int)lroundf(maxDryTemp);
+    case MI_MAX_TEMP:    return (int)lroundf(maxAirTemp);
     case MI_TIMER:       return (int)settingsTimerMinutes();
     default:             return 0;
   }
@@ -545,8 +545,8 @@ static void itemValueText(MenuItem it, char* buf) {
 static void editRange(MenuItem it, int &lo, int &hi, int &step) {
   switch (it) {
     case MI_TARGET_HUM:  lo = SET_HUM_MIN;  hi = SET_HUM_MAX;              step = SET_HUM_STEP;  break;
-    case MI_TARGET_TEMP: lo = SET_TEMP_MIN; hi = (int)lroundf(maxDryTemp); step = SET_TEMP_STEP; break;
-    case MI_MAX_TEMP:    lo = SET_TEMP_MIN; hi = settingsMaxTempLimit();   step = SET_TEMP_STEP; break;
+    case MI_TARGET_TEMP: lo = SET_TEMP_MIN; hi = settingsBoxTempLimit();   step = SET_TEMP_STEP; break;
+    case MI_MAX_TEMP:    lo = SET_AIR_MIN;  hi = SET_AIR_MAX;              step = SET_AIR_STEP;  break;
     case MI_TIMER:
       step = SET_TIMER_STEP_MIN;
       if (currentDryMode == DRY_MODE_TARGET_HUM) { lo = SET_TIMER_INDEFINITE; hi = SET_TIMER_HUM_MAX_MIN; }
@@ -586,9 +586,9 @@ static void editCommit(unsigned long now) {
     settingsSetTimerMinutes((uint16_t)s_editValue);
     if (systemOn()) restartDryTimer();     // new timer counts from now
   } else {
-    // the edited setting: target humidity, target temperature or max. temperature
+    // the edited setting: target humidity, target temperature or max. air temperature
     float* setting = (s_editItem == MI_TARGET_HUM)  ? &targetHumidity :
-                     (s_editItem == MI_TARGET_TEMP) ? &targetTemp : &maxDryTemp;
+                     (s_editItem == MI_TARGET_TEMP) ? &targetTemp : &maxAirTemp;
     *setting = (float)s_editValue;
   }
   settingsSave();
@@ -912,17 +912,19 @@ static void drawOn(unsigned long now) {
 
   drawClimate(37);
 
-  // What it is drying to: "Target 50°C" or "Dry to 20% at 55°C"
+  // What it is drying to, and the air limit: "Target 50°C, air 60°C" or "Dry to 20%, air 60°C"
   char* p;
   if (currentDryMode == DRY_MODE_TARGET_TEMP) {
     p = putStr(buf, F("Target "));
-    p = putInt(p, lroundf(fminf(targetTemp, maxDryTemp)));
+    p = putInt(p, lroundf(targetTemp));
+    p = putStr(p, DEG_C);
   } else {
     p = putStr(buf, F("Dry to "));
     p = putInt(p, lroundf(targetHumidity));
-    p = putStr(p, F("% at "));
-    p = putInt(p, lroundf(maxDryTemp));
+    p = putChar(p, '%');
   }
+  p = putStr(p, F(", air "));
+  p = putInt(p, lroundf(maxAirTemp));
   putStr(p, DEG_C);
   u8g2.setFont(F_TEXT);
   drawCentered(buf, 48);

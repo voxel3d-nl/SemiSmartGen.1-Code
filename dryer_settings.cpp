@@ -3,7 +3,9 @@
 #include "control.h"
 
 #define SETTINGS_MAGIC   0x5D3Au
-#define SETTINGS_VERSION 1
+// Version 2: the byte "maxTemp" is the Max. air temperature (outlet, NTC). In
+// version 1 it was a box temperature limit, so it is not taken over (default).
+#define SETTINGS_VERSION 2
 
 struct __attribute__((packed)) StoredSettings {
   uint16_t magic;
@@ -11,7 +13,7 @@ struct __attribute__((packed)) StoredSettings {
   uint8_t  mode;        // DryMode
   uint8_t  targetHum;   // %RH
   uint8_t  targetTemp;  // C
-  uint8_t  maxTemp;     // C
+  uint8_t  maxAir;      // C (version 1: box max. temperature, not used)
   uint8_t  reserved;
   uint16_t timerMin;    // minutes, 0 = indefinite
 };
@@ -32,11 +34,8 @@ static inline uint8_t clampU8(int v, int lo, int hi) {
   return (uint8_t)v;
 }
 
-uint8_t settingsMaxTempLimit() {
+uint8_t settingsBoxTempLimit() {
   int lim = (int)maxSafeChamberTemp - SET_MAXTEMP_MARGIN;
-  // The box can't get hotter than the air the heater blows in (held at outlet max - margin).
-  int outletLim = (int)(HEATER_OUTLET_MAX_C - HEATER_OUTLET_MARGIN_C) - 2;
-  if (outletLim < lim) lim = outletLim;
   if (lim < SET_TEMP_MIN) lim = SET_TEMP_MIN;
   return (uint8_t)lim;
 }
@@ -51,8 +50,8 @@ __attribute__((noinline)) void settingsSetTimerMinutes(uint16_t minutes) {
 }
 
 void settingsClampAll() {
-  maxDryTemp     = clampU8((int)lroundf(maxDryTemp), SET_TEMP_MIN, settingsMaxTempLimit());
-  targetTemp     = clampU8((int)lroundf(targetTemp), SET_TEMP_MIN, (int)maxDryTemp);
+  maxAirTemp     = clampU8((int)lroundf(maxAirTemp), SET_AIR_MIN, SET_AIR_MAX);
+  targetTemp     = clampU8((int)lroundf(targetTemp), SET_TEMP_MIN, settingsBoxTempLimit());
   targetHumidity = clampU8((int)lroundf(targetHumidity), SET_HUM_MIN, SET_HUM_MAX);
 
   uint16_t t = settingsTimerMinutes();
@@ -73,7 +72,7 @@ static StoredSettings snapshot() {
   s.mode       = (uint8_t)currentDryMode;
   s.targetHum  = (uint8_t)lroundf(targetHumidity);
   s.targetTemp = (uint8_t)lroundf(targetTemp);
-  s.maxTemp    = (uint8_t)lroundf(maxDryTemp);
+  s.maxAir     = (uint8_t)lroundf(maxAirTemp);
   s.reserved   = 0;
   s.timerMin   = settingsTimerMinutes();
   return s;
@@ -82,11 +81,11 @@ static StoredSettings snapshot() {
 void settingsLoad() {
   StoredSettings s;
   EEPROM.get(EEPROM_DRYER_SETTINGS_ADDR, s);
-  if (s.magic == SETTINGS_MAGIC && s.version == SETTINGS_VERSION) {
+  if (s.magic == SETTINGS_MAGIC && (s.version == 1 || s.version == SETTINGS_VERSION)) {
     currentDryMode = (s.mode == (uint8_t)DRY_MODE_TARGET_TEMP) ? DRY_MODE_TARGET_TEMP : DRY_MODE_TARGET_HUM;
     targetHumidity = s.targetHum;
     targetTemp     = s.targetTemp;
-    maxDryTemp     = s.maxTemp;
+    if (s.version == SETTINGS_VERSION) maxAirTemp = s.maxAir;   // version 1: keep the default
     settingsSetTimerMinutes(s.timerMin);
     LOG_INFO(Serial.println(F("[SETTINGS] Loaded dryer settings from EEPROM.")));
   } else {

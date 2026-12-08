@@ -38,7 +38,7 @@ int currentServoAngle = 45;
 float targetTemp = DEFAULT_TARGET_TEMP;
 float targetHumidity = DEFAULT_TARGET_HUMIDITY;
 unsigned long targetTimeSeconds = SET_DEFAULT_TIMER_MIN * 60UL;  // 0 = indefinite
-float maxDryTemp = SET_DEFAULT_MAX_TEMP;
+float maxAirTemp = SET_DEFAULT_MAX_AIR;
 uint8_t fanPwmOut = 0;
 uint8_t heaterPwmOut = 0;
 bool dryCycleFinished = false;
@@ -313,7 +313,7 @@ void initSensors() {
       LOG_INFO(Serial.println(F("[SENSOR] SHT4x acknowledged at 0x44; re-verifying communication.")));
       if (sht4Start()) LOG_INFO(Serial.println(CTRL_FSTR(STR_SHT4X_OK)));
     } else {
-      Serial.println(F("[SENSOR] WARNING: SHT4x (0x44) not responding"));
+      Serial.println(F("[SENSOR] SHT4x not responding"));
     }
   } else {
     LOG_INFO(Serial.println(CTRL_FSTR(STR_SHT4X_OK)));
@@ -324,10 +324,10 @@ void initSensors() {
   int adc = readNTC_ADC();   // 12-bit scale
   if (adc < 20) {
     sensorErrorFlags |= ERR_NTC_DISCONNECT;
-    Serial.println(F("[SENSOR] ERROR: NTC open / disconnected (ADC ~0)"));
+    Serial.println(F("[SENSOR] ERROR: NTC open"));
   } else if (adc > 4070) {
     sensorErrorFlags |= ERR_NTC_SHORT;
-    Serial.println(F("[SENSOR] ERROR: NTC shorted (ADC full scale)"));
+    Serial.println(F("[SENSOR] ERROR: NTC shorted"));
   } else {
     LOG_INFO(Serial.print(F("[SENSOR] NTC Thermistor healthy (Raw ADC: ")); Serial.print(adc); Serial.println(F(").")));
   }
@@ -422,7 +422,7 @@ static uint8_t s_onFan = FAN_SPEED_PWM;
 static uint8_t adaptiveOnFan(int heaterOutput) {
 #if FAN_ADAPT
   // Whole degrees and 16-bit ms timers (all intervals < 65 s): small on the classic Nano.
-  const int16_t OUT_SP = (int16_t)(HEATER_OUTLET_MAX_C - HEATER_OUTLET_MARGIN_C);   // outlet target
+  const int16_t OUT_SP = (int16_t)heaterOutletSetpoint();   // outlet target (Max. air temp - margin)
   const int16_t STEP = 5;                          // ~2 % of 255
   static uint16_t starvedSince = 0, lastStep = 0;
   static bool starvedRun = false;
@@ -514,16 +514,19 @@ void setSystemModeString(const String& modeStr) {
 // DRY CYCLE START / STOP (called from the OLED UI)
 // ============================================================================
 static bool s_pendingCooldown = false;   // consumed in runDehumidificationLogic()
-static bool s_humHold = false;           // Target Humidity mode: target reached, heater resting
+static bool s_humHold = false;           // Target Humidity mode: target reached, holding it with least heat
+static float s_holdSp = 0;               // ... box setpoint while holding (adjusted every HUM_HOLD_STEP_MS)
+static uint16_t s_holdStep = 0;          // ms, low 16 bits (HUM_HOLD_STEP_MS < 65 s)
 
 static bool faultActive() {
   return safetyTriggered || sensorErrorFlags != SENSOR_OK;
 }
 
-// Box temperature setpoint for the active mode: Target Temperature mode regulates to
-// the target (capped by Max. Temperature), Target Humidity mode heats at Max. Temperature.
+// Box temperature setpoint for the active mode: Target Temperature mode regulates the
+// box (SHT40) to the target; Target Humidity mode heats as much as the Max. air temp
+// allows, with the box capped at its safety limit (settingsBoxTempLimit()).
 static __attribute__((noinline)) float boxSetpoint() {
-  return (currentDryMode == DRY_MODE_TARGET_TEMP) ? fminf(targetTemp, maxDryTemp) : maxDryTemp;
+  return (currentDryMode == DRY_MODE_TARGET_TEMP) ? targetTemp : (float)settingsBoxTempLimit();
 }
 
 // Common part of starting a drying cycle or a calibration run
@@ -537,7 +540,7 @@ static __attribute__((noinline)) void beginRun() {
 
 bool startDrying() {
   if (faultActive()) {
-    Serial.println(F("[CONTROL] Start refused: safety fault"));
+    Serial.println(F("[CONTROL] Start refused: fault"));
     return false;
   }
   settingsClampAll();
@@ -554,7 +557,7 @@ bool startDrying() {
 
 bool startCalibration(bool box) {
   if (faultActive() || currentSystemState == SYSTEM_ON || isBootTestActive()) {
-    Serial.println(F("[CONTROL] Calibration refused (fault / running / self-test)"));
+    Serial.println(F("[CONTROL] Calibration refused"));
     return false;
   }
   if (!climate.shtOk || climate.ntc <= -100.0f) return false;
@@ -606,7 +609,7 @@ bool checkSafetyShutdown() {
   }
 
   if (sensorErrorFlags & ERR_SHT4X_RANGE) {
-    logSafety(F("SHT40 temp out of range: "), climate.boxTemp);
+    logSafety(F("SHT40 range: "), climate.boxTemp);
   }
   if (climate.shtOk) {
     float t = climate.boxTemp;
@@ -615,12 +618,12 @@ bool checkSafetyShutdown() {
     if (lastTemp > 0.0f && jump > MAX_TEMP_CHANGE) {
       sensorErrorFlags |= ERR_TEMP_RATE_LIMIT;
       safetyTriggered = true;
-      logSafety(F("Erratic temperature jump: "), jump);
+      logSafety(F("Temp jump: "), jump);
     }
     // Absolute maximum over-temperature trip
     if (t > maxSafeChamberTemp) {
       safetyTriggered = true;
-      logSafety(F("Chamber over-temperature: "), t);
+      logSafety(F("Box over-temp: "), t);
     }
     lastTemp = t;
   }
@@ -628,13 +631,13 @@ bool checkSafetyShutdown() {
   // NTC (outlet air behind the heater) over-temperature
   if (climate.ntc > MAX_SAFE_NTC_TEMP) {
     safetyTriggered = true;
-    logSafety(F("NTC (outlet) over-temperature: "), climate.ntc);
+    logSafety(F("Outlet over-temp: "), climate.ntc);
   }
 
   // Trigger safety shutdown actions
   if (safetyTriggered) {
     forceSafeOutputs();
-    Serial.println(F("[SAFETY] INTERLOCK: heater off, fan 100%"));
+    Serial.println(F("[SAFETY] Heater off, fan 100%"));
     return true;
   }
   return false;
@@ -675,7 +678,7 @@ void updateThermalSecurityMonitor() {
     if (!criticalCondition && !safetyTriggered) return;
     thermalSecurityState = THERMAL_SEC_PROTECTION;
     stateEnteredTime = now;
-    Serial.println(F("[THERMAL-SEC] NORMAL -> PROTECTION: limit or sensor fault"));
+    Serial.println(F("[THERMAL-SEC] -> PROTECTION"));
   }
 
   // PROTECTION or COOLDOWN: keep everything safe
@@ -686,7 +689,7 @@ void updateThermalSecurityMonitor() {
     if (now - stateEnteredTime >= PROTECTION_CONFIRM_MS) {
       thermalSecurityState = THERMAL_SEC_COOLDOWN;
       stateEnteredTime = now;
-      Serial.println(F("[THERMAL-SEC] PROTECTION -> COOLDOWN"));
+      Serial.println(F("[THERMAL-SEC] -> COOLDOWN"));
     }
   } else if (criticalCondition) {
     stateEnteredTime = now;                          // COOLDOWN: restart the 15 s
@@ -694,7 +697,7 @@ void updateThermalSecurityMonitor() {
     thermalSecurityState = THERMAL_SEC_NORMAL;
     safetyTriggered = false;
     sensorErrorFlags = SENSOR_OK;
-    Serial.println(F("[THERMAL-SEC] COOLDOWN -> NORMAL: safe again"));
+    Serial.println(F("[THERMAL-SEC] -> NORMAL"));
   }
 }
 
@@ -713,7 +716,7 @@ static void checkHeaterRunaway(float boxT, float ntc) {
     safetyTriggered = true;
     sensorErrorFlags |= ERR_THERMAL_RUNAWAY;
     if (tuneActive()) { tuneAbort(); currentSystemState = SYSTEM_OFF; }
-    Serial.println(F("[SAFETY] HEATER NOT HEATING (60 s high power, outlet not warmer)"));
+    Serial.println(F("[SAFETY] Heater not heating"));
     forceSafeOutputs();
   }
 }
@@ -762,7 +765,7 @@ void runDehumidificationLogic(unsigned long &cooldownStartTimeRef, unsigned long
     updateFanSpeed(0, cooldownStartTimeRef);
     // Sensor reading failure guard
     if (currentSystemState == SYSTEM_ON && !isCooldown) {
-      Serial.println(F("[CONTROL] WARNING: no sensor reading, heater off"));
+      Serial.println(F("[CONTROL] No sensor: heater off"));
     }
     return;
   }
@@ -796,19 +799,34 @@ void runDehumidificationLogic(unsigned long &cooldownStartTimeRef, unsigned long
       return;
     }
 
-    // Box setpoint per mode. Max. Temperature caps both modes.
-    // Target Humidity: heat at the max temperature while RH is above target,
-    // rest the heater once reached, resume after HUM_MODE_HYSTERESIS %RH rise.
+    // Box setpoint per mode (boxSetpoint()); the Max. air temp limits the outlet air
+    // in both modes (outlet loop in heaterCtlCompute()).
+    // Target Humidity: heat as much as the air limit allows until the target RH is
+    // reached, then hold the RH below the target with the least heating (HUM_HOLD_*).
     float boxSp = boxSetpoint();
-    if (humReached) {
-      s_humHold = true;
-    } else if (humMode && rh >= targetHumidity + HUM_MODE_HYSTERESIS) {
-      s_humHold = false;
+    if (humMode) {
+      uint16_t now = (uint16_t)millis();
+      if (!s_humHold && humReached) {
+        s_humHold = true;                    // start holding from the current box temperature
+        s_holdSp = boxT;
+        s_holdStep = now;
+        LOG_INFO(Serial.println(F("[CONTROL] Target humidity reached: holding it with least heat")));
+      } else if (s_humHold && rh >= targetHumidity + HUM_MODE_HYSTERESIS) {
+        s_humHold = false;                   // well above the target again: dry at full heat
+      }
+      if (s_humHold) {
+        if ((uint16_t)(now - s_holdStep) >= (uint16_t)HUM_HOLD_STEP_MS) {
+          s_holdStep = now;
+          float below = targetHumidity - rh;           // how far the RH is under the target
+          if (below < HUM_HOLD_BAND_LO) { if (s_holdSp < boxSp) s_holdSp += 1.0f; }            // boxSp = box limit here
+          else if (below > HUM_HOLD_BAND_HI) { if (s_holdSp > HUM_HOLD_SP_MIN) s_holdSp -= 0.5f; }
+        }
+        boxSp = s_holdSp;
+      }
     }
-    bool rest = humMode && s_humHold;
 
     // Box loop (SHT40) asks for heat, outlet loop (NTC) limits it, hard cut in setHeaterPWM.
-    output = heaterCtlCompute(boxT, boxSp, ntc, rest);
+    output = heaterCtlCompute(boxT, boxSp, ntc);
   }
 
   setHeaterPWM(output);

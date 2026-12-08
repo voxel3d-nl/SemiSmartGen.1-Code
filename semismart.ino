@@ -103,7 +103,7 @@ static void i2cRecoverIfNeeded(unsigned long now) {
   if ((uint16_t)((uint16_t)now - lastRecovery) < 1000) return;   // flag stays set: handled next time
   if (!liteI2cTakeError()) return;
   lastRecovery = (uint16_t)now;
-  if (logSkip == 0) Serial.println(F("[I2C] Bus error: bus recovery"));
+  if (logSkip == 0) Serial.println(F("[I2C] Bus recovery"));
   if (++logSkip >= 10) logSkip = 0;                    // log every 10th recovery
   liteI2cBusRecover();      // invisible: ~1 ms
   uiAfterBusRecovery();     // re-initialises the display only if it had the error

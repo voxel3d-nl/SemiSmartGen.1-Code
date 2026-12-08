@@ -165,7 +165,7 @@ static inline char* copyFlashStr(char* dst, const __FlashStringHelper* src, size
 #define EEPROM_MAX_TEMP_ADDR     737
 #define EEPROM_SH1107_RES_ADDR   738
 #define EEPROM_DISPLAY_TYPE_ADDR 739
-#define EEPROM_DRYER_SETTINGS_ADDR 760   // 10 bytes: mode, targets, max temp, timer (dryer_settings.cpp)
+#define EEPROM_DRYER_SETTINGS_ADDR 760   // 10 bytes: mode, targets, max air temp, timer (dryer_settings.cpp)
 #define EEPROM_HEATER_TUNE_ADDR    780   // 20 bytes: autocalibrated PI gains (heater_control.cpp)
 
 void readCharsFromEEPROM(int addr, char* outBuf, size_t maxLen);

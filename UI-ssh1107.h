@@ -409,7 +409,7 @@ static const char* itemLabel(MenuItem it) {
     case MI_MODE:        return "Drying mode";
     case MI_TARGET_HUM:  return "Target hum.";
     case MI_TARGET_TEMP: return "Target temp.";
-    case MI_MAX_TEMP:    return "Max. temp.";
+    case MI_MAX_TEMP:    return "Max air temp";
     case MI_TIMER:       return "Timer";
     case MI_CAL_HEATER:  return "Autocal. heater";
     case MI_CAL_BOX:     return "Autocal. box";
@@ -428,7 +428,7 @@ static int currentItemValue(MenuItem it) {
   switch (it) {
     case MI_TARGET_HUM:  return (int)lroundf(targetHumidity);
     case MI_TARGET_TEMP: return (int)lroundf(targetTemp);
-    case MI_MAX_TEMP:    return (int)lroundf(maxDryTemp);
+    case MI_MAX_TEMP:    return (int)lroundf(maxAirTemp);
     case MI_TIMER:       return (int)settingsTimerMinutes();
     default:             return 0;
   }
@@ -453,8 +453,8 @@ static void itemValueText(MenuItem it, char* buf, size_t len) {
 static void editRange(MenuItem it, int &lo, int &hi, int &step) {
   switch (it) {
     case MI_TARGET_HUM:  lo = SET_HUM_MIN;  hi = SET_HUM_MAX;              step = SET_HUM_STEP;  break;
-    case MI_TARGET_TEMP: lo = SET_TEMP_MIN; hi = (int)lroundf(maxDryTemp); step = SET_TEMP_STEP; break;
-    case MI_MAX_TEMP:    lo = SET_TEMP_MIN; hi = settingsMaxTempLimit();   step = SET_TEMP_STEP; break;
+    case MI_TARGET_TEMP: lo = SET_TEMP_MIN; hi = settingsBoxTempLimit();   step = SET_TEMP_STEP; break;
+    case MI_MAX_TEMP:    lo = SET_AIR_MIN;  hi = SET_AIR_MAX;              step = SET_AIR_STEP;  break;
     case MI_TIMER:
       step = SET_TIMER_STEP_MIN;
       if (currentDryMode == DRY_MODE_TARGET_HUM) { lo = SET_TIMER_INDEFINITE; hi = SET_TIMER_HUM_MAX_MIN; }
@@ -493,7 +493,7 @@ static void editCommit(unsigned long now) {
   switch (s_editItem) {
     case MI_TARGET_HUM:  targetHumidity = (float)s_editValue; break;
     case MI_TARGET_TEMP: targetTemp = (float)s_editValue; break;
-    case MI_MAX_TEMP:    maxDryTemp = (float)s_editValue; break;
+    case MI_MAX_TEMP:    maxAirTemp = (float)s_editValue; break;
     case MI_TIMER:
       settingsSetTimerMinutes((uint16_t)s_editValue);
       if (systemOn()) restartDryTimer();   // new timer counts from now
@@ -805,7 +805,7 @@ static void drawIdle(unsigned long now) {
   if (ntc > -100) snprintf(buf, sizeof(buf), "Air %d%s", (int)lroundf(ntc), DEG_C); else snprintf(buf, sizeof(buf), "Air --");
   u8g2.drawStr(4, 110, buf);
   if (currentDryMode == DRY_MODE_TARGET_HUM) snprintf(buf, sizeof(buf), "Target <%d%%", (int)lroundf(targetHumidity));
-  else snprintf(buf, sizeof(buf), "Target %d%s", (int)lroundf(fminf(targetTemp, maxDryTemp)), DEG_C);
+  else snprintf(buf, sizeof(buf), "Target %d%s", (int)lroundf(targetTemp), DEG_C);
   drawRight(buf, W - 4, 110);
 
   unsigned long held = uiInputSelectHeldMs(now);
@@ -847,8 +847,8 @@ static void drawOn(unsigned long now) {
   if (ok) snprintf(buf, sizeof(buf), "%.0f", h); else snprintf(buf, sizeof(buf), "--");
   drawBigValue(buf, "%", half, half, 68, F_MIDBIG, F_UNIT_M);
   u8g2.setFont(F_SMALL);
-  if (currentDryMode == DRY_MODE_TARGET_TEMP) snprintf(buf, sizeof(buf), "set %d%s", (int)lroundf(fminf(targetTemp, maxDryTemp)), DEG_C);
-  else                                         snprintf(buf, sizeof(buf), "max %d%s", (int)lroundf(maxDryTemp), DEG_C);
+  if (currentDryMode == DRY_MODE_TARGET_TEMP) snprintf(buf, sizeof(buf), "set %d%s", (int)lroundf(targetTemp), DEG_C);
+  else                                         snprintf(buf, sizeof(buf), "air <%d%s", (int)lroundf(maxAirTemp), DEG_C);
   drawCenteredIn(buf, 0, half, 78);
   if (currentDryMode == DRY_MODE_TARGET_HUM) snprintf(buf, sizeof(buf), "target <%d%%", (int)lroundf(targetHumidity));
   else snprintf(buf, sizeof(buf), "--");
@@ -1072,7 +1072,7 @@ static void drawConfirmCal() {
   if (!s_calBox) {
     // Max. 20 characters per line in 6x10 (120 px), or the text is cut off.
     drawCentered("Tunes outlet air", 34);
-    snprintf(buf, sizeof(buf), "loop: NTC, max %d%s", (int)HEATER_OUTLET_MAX_C, DEG_C);
+    snprintf(buf, sizeof(buf), "loop: NTC, max %d%s", (int)lroundf(maxAirTemp), DEG_C);
     drawCentered(buf, 47);
   } else {
     drawCentered("Tunes box temp.", 34);

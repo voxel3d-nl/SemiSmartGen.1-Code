@@ -20,13 +20,13 @@ stuck after a disturbed transfer). Settings in `user_config.h`:
 | Setting | Default | What it does |
 |---|---|---|
 | `I2C_CLOCK_HZ` | 100000 | I2C clock. 100 kHz is far more forgiving over the long cable than 400 kHz. |
-| `I2C_RECOVERY` | true | After any failed transfer: free the bus (up to 9 clock pulses + STOP), restart the I2C hardware, set up the SHT40 and LED expander again, and re-initialise the display if the display itself had the error. At most once per second; logged as `[I2C] Bus error: bus recovery`. |
+| `I2C_RECOVERY` | true | After any failed transfer: free the bus (up to 9 clock pulses + STOP), restart the I2C hardware, set up the SHT40 and LED expander again, and re-initialise the display if the display itself had the error. At most once per second; logged as `[I2C] Bus recovery`. |
 | `UI_FULL_REFRESH_MS` | 5000 | The screen only sends the 8-pixel rows that changed (keeps the UI responsive at 100 kHz); this often the whole frame is re-sent. Same content, so it is invisible, and it repairs pixels a disturbance garbled. |
 | `DISPLAY_SETTINGS_REFRESH_MS` | 30000 | The display's own settings (orientation, multiplex, offset, contrast, ...) are re-sent this often, without switching it off or clearing it, so nothing is visible. Repairs a setting that a disturbance changed without a noticeable I2C error. The values are U8g2's own set-up sequence minus "display off". 0 = off. |
 | `WATCHDOG_ENABLE` / `WATCHDOG_MS` | true / 4000 | Nano R4 and Nano ESP32: hardware watchdog. If `loop()` stops for 4 s, the board resets (heater off) and starts again. |
 | `WATCHDOG_AVR` | false | Same on the classic Nano. Off by default: Nanos with the old bootloader (many clones) get stuck in a reset loop after a watchdog reset. Enable only with the new (Optiboot) bootloader. |
 
-If the log shows `[SENSOR] WARNING: SHT4x (0x44) not responding`, check the
+If the log shows `[SENSOR] SHT4x not responding`, check the
 HMI cable, the I2C pull-ups and the 3.3V supply of the HMI board.
 
 Hardware still matters most: the bus is pulled up to only 3.3V, the fans have no
