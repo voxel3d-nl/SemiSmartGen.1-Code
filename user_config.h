@@ -165,6 +165,11 @@
 // The whole frame is re-sent this often (same content, so it is invisible);
 // this repairs pixels that a disturbed transfer may have garbled.
 #define UI_FULL_REFRESH_MS  5000
+// The display's own settings (orientation, multiplex, offset, contrast, ...)
+// are re-sent this often, WITHOUT switching it off or clearing it, so nothing
+// is visible. This repairs a setting that a disturbance changed without an
+// I2C error being noticed (e.g. a shifted or mirrored picture). 0 = off.
+#define DISPLAY_SETTINGS_REFRESH_MS  30000
 // Hardware watchdog: resets the board (heater off) if loop() stops running.
 #define WATCHDOG_ENABLE     true     // Nano R4 / Nano ESP32
 #define WATCHDOG_MS         4000

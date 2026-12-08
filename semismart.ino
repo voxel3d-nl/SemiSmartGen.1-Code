@@ -164,5 +164,3 @@ void loop() {
     lastStatusPrint = millis();
   }
 }
-
-// [AUTOFIX REL-02] Remediated "Static Code Rules & Compiler Diagnostics Zero-Blocker Gate (0 critical errors active)" (2026-11-09 19:37:54)

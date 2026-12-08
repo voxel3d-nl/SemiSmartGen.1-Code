@@ -85,6 +85,35 @@
 
 static uint8_t s_dispAddr = 0x3C;
 
+// Settings refresh: U8g2's own SH1107 128x128 set-up sequence (u8x8_d_sh1107.c,
+// the same for the generic and the PIMORONI driver; they only differ in the
+// column offset used when data is written) WITHOUT the leading "display off",
+// ending with "display on" (it is on already). Nothing is cleared or redrawn.
+static const uint8_t SH1107_SETTINGS_SEQ[] = {
+  U8X8_START_TRANSFER(),
+  U8X8_CA(0xDC, 0x00),   // start line 0
+  U8X8_CA(0x81, 0x2F),   // contrast
+  U8X8_C(0x20),          // page addressing mode
+  U8X8_C(0xA0),          // segment remap
+  U8X8_C(0xC0),          // COM scan direction (UI_ROTATION is done in software)
+  U8X8_CA(0xA8, 0x7F),   // multiplex ratio 128
+  U8X8_CA(0xD5, 0x50),   // clock divide ratio / oscillator frequency
+  U8X8_CA(0xD9, 0x22),   // pre-charge period
+  U8X8_CA(0xDB, 0x35),   // VCOMH deselect level
+  U8X8_C(0xB0),          // page address 0
+  U8X8_CA(0xDA, 0x12),   // COM pins
+  U8X8_C(0xA4),          // display RAM content
+  U8X8_C(0xA6),          // normal (not inverted)
+  U8X8_C(0xAF),          // display on
+  U8X8_END_TRANSFER(),
+  U8X8_END()
+};
+
+// Re-send the display settings without switching it off (DISPLAY_SETTINGS_REFRESH_MS).
+static void displayRefreshSettings() {
+  u8x8_cad_SendSequence(u8g2.getU8x8(), SH1107_SETTINGS_SEQ);
+}
+
 static void displayBegin() {
   // SH1107 modules ship at 0x3C or 0x3D: use whichever answers.
   // (Wire was started in setup() / by the bus recovery, with I2C_CLOCK_HZ.)
@@ -105,16 +134,16 @@ static void displayBegin() {
 // ============================================================================
 // BUTTON INPUT: debouncing and gestures for [+], [-] and [SELECT]
 //   EV_PLUS / EV_MINUS   short press; EV_*_REPEAT while held (auto-repeat)
-//   EV_COMBO             [+] and [-] together
 //   EV_SELECT            [SELECT] released before the long-press time
 //   EV_SELECT_LONG       [SELECT] held UI_SELECT_LONG_MS (fires while held)
 //   EV_MINUS_LONG        [-] held UI_MINUS_LONG_MS (fires while held; opens the menu)
+// [+] and [-] pressed together do nothing: both are ignored until released.
 // [+]/[-] wait UI_COMBO_WINDOW_MS before firing, so pressing both "at once"
-// gives a clean EV_COMBO without a stray +1/-1 first.
+// gives no stray +1/-1 first.
 // Buttons are active-HIGH (10k pull-downs on the carrier board).
 // ============================================================================
 #define UI_DEBOUNCE_MS       25
-#define UI_COMBO_WINDOW_MS   90     // max gap between [+] and [-] for a combo
+#define UI_COMBO_WINDOW_MS   90     // max gap between [+] and [-] counted as "together"
 #define UI_REPEAT_DELAY_MS   450    // hold time before auto-repeat starts
 #define UI_REPEAT_RATE_MS    120    // auto-repeat interval
 #define UI_REPEAT_FAST_MS    50     // interval after holding UI_REPEAT_FAST_AFTER_MS
@@ -128,7 +157,6 @@ enum UiEvent : uint8_t {
   EV_MINUS,
   EV_PLUS_REPEAT,    // auto-repeat while held
   EV_MINUS_REPEAT,
-  EV_COMBO,
   EV_SELECT,
   EV_SELECT_LONG,
   EV_MINUS_LONG
@@ -251,11 +279,10 @@ static UiEvent uiInputPoll(unsigned long now) {
     return EV_NONE;
   }
 
-  // ---- [+] and [-] together -> combo -------------------------------------
+  // ---- [+] and [-] together: ignore both until released -------------------
   if (s_plus.in.stable && s_minus.in.stable &&
       s_plus.state != PM_CONSUMED && s_minus.state != PM_CONSUMED) {
     s_plus.state = s_minus.state = PM_CONSUMED;   // ignore both until released
-    push(EV_COMBO);
   } else {
     handlePlusMinus(s_plus, now);
     handlePlusMinus(s_minus, now);
@@ -298,7 +325,7 @@ static unsigned long uiInputSelectHeldMs(unsigned long now) {
   return now - s_selPressedAt;
 }
 
-// How long [-] has been held (0 if not held, part of a combo, or already fired).
+// How long [-] has been held (0 if not held, pressed together with [+], or already fired).
 static unsigned long uiInputMinusHeldMs(unsigned long now) {
   if (s_suppress || !s_minus.in.stable || s_minus.state == PM_CONSUMED || s_minusLongFired) return 0;
   return now - s_minus.pressedAt;
@@ -1263,6 +1290,10 @@ static void render(unsigned long now) {
   static unsigned long lastFull = 0;
   if (now - lastFull >= UI_FULL_REFRESH_MS) { lastFull = now; s_fullRefresh = true; }
   bool errBefore = liteI2cErrorPending();
+#if DISPLAY_SETTINGS_REFRESH_MS
+  static unsigned long lastSettings = 0;
+  if (now - lastSettings >= DISPLAY_SETTINGS_REFRESH_MS) { lastSettings = now; displayRefreshSettings(); }
+#endif
   u8g2.clearBuffer();
   if (!s_blanked) drawFrame(now);
   uiSendChangedRows(u8g2, s_fullRefresh);

@@ -54,6 +54,12 @@ void OledLite::begin(bool rotate180) {
   sendCommands(OLED_ON, sizeof(OLED_ON));
 }
 
+void OledLite::refreshSettings(bool rotate180) {
+  sendCommands(OLED_INIT + 1, sizeof(OLED_INIT) - 1);   // all of it except the leading 0xAE (display off)
+  if (rotate180) sendCommands(OLED_ROTATE_180, sizeof(OLED_ROTATE_180));
+  sendCommands(OLED_ON, sizeof(OLED_ON));                // already on: no change
+}
+
 // ----------------------------------------------------------------------------
 // Page buffer
 // ----------------------------------------------------------------------------

@@ -50,6 +50,9 @@ public:
   // Send every band of the next frame, changed or not (repairs pixels that a
   // disturbed transfer garbled; same content, so nothing visible happens).
   void forceFullRefresh() { _full = true; }
+  // Re-send the controller settings of begin() WITHOUT "display off" and
+  // without clearing it: invisible, repairs settings a disturbance changed.
+  void refreshSettings(bool rotate180 = false);
 
   void setFont(const uint8_t *font);
   void setFontMode(uint8_t) {}             // text is always transparent

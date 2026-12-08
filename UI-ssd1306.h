@@ -78,6 +78,42 @@
 #define F_BIG     ui_font_big               // logisoso24: digits . : - only
 #define BIG_H     24                        // height of the F_BIG digits (px)
 
+#if !OLED_LITE
+// Settings refresh for the U8g2 path: U8g2's own ssd1306_128x64_noname set-up
+// sequence (u8x8_d_ssd1306_128x64_noname.c) WITHOUT the leading "display off",
+// ending with "display on" (it is on already). Nothing is cleared or redrawn.
+static const uint8_t SSD1306_SETTINGS_SEQ[] = {
+  U8X8_START_TRANSFER(),
+  U8X8_CA(0xD5, 0x80),   // clock divide ratio / oscillator frequency
+  U8X8_CA(0xA8, 0x3F),   // multiplex ratio 64
+  U8X8_CA(0xD3, 0x00),   // display offset 0
+  U8X8_C(0x40),          // start line 0
+  U8X8_CA(0x8D, 0x14),   // charge pump on
+  U8X8_CA(0x20, 0x00),   // horizontal addressing mode
+  U8X8_C(0xA1),          // segment remap
+  U8X8_C(0xC8),          // COM scan direction (UI_ROTATION is done in software)
+  U8X8_CA(0xDA, 0x12),   // COM pins configuration
+  U8X8_CA(0x81, 0xCF),   // contrast
+  U8X8_CA(0xD9, 0xF1),   // pre-charge period
+  U8X8_CA(0xDB, 0x40),   // VCOMH deselect level
+  U8X8_C(0x2E),          // scroll off
+  U8X8_C(0xA4),          // display RAM content
+  U8X8_C(0xA6),          // normal (not inverted)
+  U8X8_C(0xAF),          // display on
+  U8X8_END_TRANSFER(),
+  U8X8_END()
+};
+#endif
+
+// Re-send the display settings without switching it off (DISPLAY_SETTINGS_REFRESH_MS).
+static void displayRefreshSettings() {
+#if OLED_LITE
+  u8g2.refreshSettings(DISPLAY_ROTATE_180);
+#else
+  u8x8_cad_SendSequence(u8g2.getU8x8(), SSD1306_SETTINGS_SEQ);
+#endif
+}
+
 static void displayBegin() {
 #if OLED_LITE
   u8g2.begin(DISPLAY_ROTATE_180);
@@ -91,16 +127,16 @@ static void displayBegin() {
 // ============================================================================
 // BUTTON INPUT: debouncing and gestures for [+], [-] and [SELECT]
 //   EV_PLUS / EV_MINUS   short press; EV_*_REPEAT while held (auto-repeat)
-//   EV_COMBO             [+] and [-] together
 //   EV_SELECT            [SELECT] released before the long-press time
 //   EV_SELECT_LONG       [SELECT] held UI_SELECT_LONG_MS (fires while held)
 //   EV_MINUS_LONG        [-] held UI_MINUS_LONG_MS (fires while held; opens the menu)
+// [+] and [-] pressed together do nothing: both are ignored until released.
 // [+]/[-] wait UI_COMBO_WINDOW_MS before firing, so pressing both "at once"
-// gives a clean EV_COMBO without a stray +1/-1 first.
+// gives no stray +1/-1 first.
 // Buttons are active-HIGH (10k pull-downs on the carrier board).
 // ============================================================================
 #define UI_DEBOUNCE_MS       25
-#define UI_COMBO_WINDOW_MS   90     // max gap between [+] and [-] for a combo
+#define UI_COMBO_WINDOW_MS   90     // max gap between [+] and [-] counted as "together"
 #define UI_REPEAT_DELAY_MS   450    // hold time before auto-repeat starts
 #define UI_REPEAT_RATE_MS    120    // auto-repeat interval
 #define UI_REPEAT_FAST_MS    50     // interval after holding UI_REPEAT_FAST_AFTER_MS
@@ -114,7 +150,6 @@ enum UiEvent : uint8_t {
   EV_MINUS,
   EV_PLUS_REPEAT,    // auto-repeat while held
   EV_MINUS_REPEAT,
-  EV_COMBO,
   EV_SELECT,
   EV_SELECT_LONG,
   EV_MINUS_LONG
@@ -250,11 +285,10 @@ static UiEvent uiInputPoll(unsigned long nowMs) {
     return EV_NONE;
   }
 
-  // ---- [+] and [-] together -> combo -------------------------------------
+  // ---- [+] and [-] together: ignore both until released -------------------
   if (s_plus.in.stable && s_minus.in.stable &&
       s_plus.state != PM_CONSUMED && s_minus.state != PM_CONSUMED) {
     s_plus.state = s_minus.state = PM_CONSUMED;   // ignore both until released
-    push(EV_COMBO);
   } else {
     handlePlusMinus(s_plus, now);
     handlePlusMinus(s_minus, now);
@@ -298,7 +332,7 @@ static __attribute__((noinline)) ms16_t uiInputSelectHeldMs(unsigned long now) {
   return (ms16_t)now - s_selPressedAt;
 }
 
-// How long [-] has been held (0 if not held, part of a combo, or already fired).
+// How long [-] has been held (0 if not held, pressed together with [+], or already fired).
 static ms16_t uiInputMinusHeldMs(unsigned long now) {
   if (s_suppress || !s_minus.in.stable || s_minus.state == PM_CONSUMED || s_minusLongFired) return 0;
   return (ms16_t)now - s_minus.pressedAt;
@@ -1206,6 +1240,10 @@ static void render(unsigned long now) {
   static unsigned long lastFull = 0;
   if (now - lastFull >= UI_FULL_REFRESH_MS) { lastFull = now; s_fullRefresh = true; }
   bool errBefore = liteI2cErrorPending();
+#if DISPLAY_SETTINGS_REFRESH_MS
+  static unsigned long lastSettings = 0;
+  if (now - lastSettings >= DISPLAY_SETTINGS_REFRESH_MS) { lastSettings = now; displayRefreshSettings(); }
+#endif
 #if OLED_LITE
   if (s_fullRefresh) u8g2.forceFullRefresh();
   u8g2.firstPage();
