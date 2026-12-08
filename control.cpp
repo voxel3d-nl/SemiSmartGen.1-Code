@@ -1,5 +1,6 @@
 #include "control.h"
 #include "control_helpers.h"
+#include "serial_log.h"
 // Implemented in UI-ssd1306.h / UI-ssh1107.h (included once, from semismart.ino)
 bool uiSplashActive();
 #include "dryer_settings.h"
@@ -10,16 +11,18 @@ bool uiSplashActive();
 // ============================================================================
 // HARDWARE & CONTROL INSTANCES
 // ============================================================================
-// SHT40 High-precision I2C Temperature & Humidity Sensor instance
-Adafruit_SHT4x sht4 = Adafruit_SHT4x();
+// SHT40 High-precision I2C Temperature & Humidity Sensor instance (sht4x_lite.h)
+Sht4xLite sht4;
 
 #if BOARD_HAS_SERVO
 // Standard RC Servo instance for controlling exhaust baffle damper angle
 Servo mainServo;
 #endif
 
-// GyverPID controller for heater PWM closed-loop control (Kp=0.1, Ki=0.01, Kd=0.05, loop=100ms)
-GyverPID heaterPID(HEATER_PID_KP, HEATER_PID_KI, HEATER_PID_KD, 100);
+// GyverPID controller for the box (SHT40) loop, 100 ms step (the library default).
+// Gains from user_config.h are set in initControlPins(): the GyverPID(kp, ki, kd, dt)
+// constructor would do float maths at start-up, which costs flash on the Nano.
+GyverPID heaterPID;
 
 // ============================================================================
 // GLOBAL STATE VARIABLES
@@ -44,63 +47,72 @@ uint16_t sensorErrorFlags = SENSOR_OK;
 uint8_t displayTimeoutMinutes = 0; // 0 = Always On, 5 = 5 min, 15 = 15 min
 float maxSafeChamberTemp = MAX_SAFE_TEMP;
 ThermalSecurityState thermalSecurityState = THERMAL_SEC_NORMAL;
+ClimateReading climate = { 0.0f, 0.0f, -999.0f, false };
 
 // SHT40 initialization tracking
 static bool sht4Initialized = false;
 
-// Boot-up 30-second test tracking
+// Boot-up 21-second test tracking
 static bool bootTestActive = true;
 
-// Fan smoothing & timing trackers
+// Fan cool-down run (45 s full speed after a cycle)
 static bool isCooldown = false;
-constexpr unsigned long standbyCycleStart = 0;
 
-// Shared string constants (Flash-resident on Nano via PROGMEM, .rodata on 32-bit)
-#if USE_BOARD_NANO
-#include <avr/pgmspace.h>
-static const char STR_MODE_STANDBY[] PROGMEM = "STANDBY";
-static const char STR_MODE_MANUAL[] PROGMEM = "MANUAL";
-static const char STR_SHT4X_OK[] PROGMEM = "[SENSOR] SHT4x sensor successfully initialized.";
-static const char STR_HMI_WIZARD_STEP[] PROGMEM = "[HMI] SETUP WIZARD Step: ";
-static const char STR_BTN_TARGET_TEMP[] PROGMEM = "[BTN] Target Temp: ";
-static const char STR_BTN_TARGET_HUM[] PROGMEM = "[BTN] Target Hum: ";
-#define CTRL_FSTR(s) reinterpret_cast<const __FlashStringHelper*>(s)
-#else
-static const char STR_MODE_STANDBY[] = "STANDBY";
-static const char STR_MODE_MANUAL[] = "MANUAL";
-static const char STR_SHT4X_OK[] = "[SENSOR] SHT4x sensor successfully initialized.";
-static const char STR_HMI_WIZARD_STEP[] = "[HMI] SETUP WIZARD Step: ";
-static const char STR_BTN_TARGET_TEMP[] = "[BTN] Target Temp: ";
-static const char STR_BTN_TARGET_HUM[] = "[BTN] Target Hum: ";
-#define CTRL_FSTR(s) (s)
-#endif
-static const char STR_UNKNOWN[] = "UNKNOWN";
+// Shared string constants (kept in flash on the Nano, see FLASH_STR in config.h)
+static const char STR_MODE_STANDBY[] FLASH_STR = "STANDBY";
+static const char STR_MODE_MANUAL[] FLASH_STR = "MANUAL";
+static const char STR_SHT4X_OK[] FLASH_STR = "[SENSOR] SHT4x sensor successfully initialized.";
+#define CTRL_FSTR(s) FSTR(s)
 
 // Range boundaries for plausibility checks
 #define SHT4X_MIN_VALID_TEMP  (-10.0f)
 #define SHT4X_MAX_VALID_TEMP  (85.0f)
-#define SHT4X_MIN_VALID_HUM   (0.0f)
-#define SHT4X_MAX_VALID_HUM   (100.0f)
-#define NTC_MIN_VALID_TEMP    (-5.0f)
-#define NTC_MAX_VALID_TEMP    (130.0f)
+
+#define SHT4X_RETRY_MS        2000UL    // re-initialise a lost SHT40 this often
+#define BOOT_TEST_MS          21000UL   // full-power fan + heater self-test after boot
+#define COOLDOWN_FAN_MS       45000UL   // fan run after a drying cycle
 
 // ============================================================================
 // LOW-LEVEL PWM HARDWARE WRAPPERS
 // ============================================================================
-static inline void setFanPWM(uint32_t val) {
-#if defined(ESP32)
+// Classic Nano: write the PWM compare registers directly instead of analogWrite()
+// (smaller). Same timers and mode as analogWrite (phase-correct 8-bit PWM set up by
+// the Arduino core), where 0 = always low and 255 = always high.
+//   D3  (FAN_PIN)    = Timer2 output B (OC2B)
+//   D10 (HEATER_PIN) = Timer1 output B (OC1B)
+#if defined(__AVR_ATmega328P__) && (FAN_PIN == 3) && (HEATER_PIN == 10)
+  #define PWM_DIRECT 1
+#else
+  #define PWM_DIRECT 0
+#endif
+
+// Pin hard low with the PWM output disconnected (what digitalWrite(pin, LOW) does)
+#if PWM_DIRECT
+  #define HEATER_PIN_LOW() do { TCCR1A &= ~_BV(COM1B1); PORTB &= ~_BV(PORTB2); } while (0)   // D10 = PB2
+  #define FAN_PIN_LOW()    do { TCCR2A &= ~_BV(COM2B1); PORTD &= ~_BV(PORTD3); } while (0)   // D3  = PD3
+#else
+  #define HEATER_PIN_LOW() digitalWrite(HEATER_PIN, LOW)
+  #define FAN_PIN_LOW()    digitalWrite(FAN_PIN, LOW)
+#endif
+
+static void setFanPWM(uint16_t val) {
+  if (val > 255) val = 255;
+#if PWM_DIRECT
+  OCR2B = (uint8_t)val;
+  TCCR2A |= _BV(COM2B1);           // connect the pin to the PWM output
+#elif defined(ESP32)
   #if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
     ledcWrite(FAN_PIN, val);
   #else
     ledcWrite(0, val);
   #endif
 #else
-  analogWrite(FAN_PIN, constrain(val, 0, 255));
+  analogWrite(FAN_PIN, val);
 #endif
-  fanPwmOut = (uint8_t)constrain(val, 0, 255);
+  fanPwmOut = (uint8_t)val;
 }
 
-static inline void setHeaterPWM(uint32_t val) {
+static void setHeaterPWM(uint16_t val) {
   if (val > MAX_HEATER_PWM) val = MAX_HEATER_PWM;
   // Hard outlet air limit: applies to every heater write (control, boot test, manual, tuning)
   if (heaterOutletCut(readNTC())) val = 0;   // evaluated on every write so the latch/hysteresis always runs
@@ -110,10 +122,26 @@ static inline void setHeaterPWM(uint32_t val) {
   #else
     ledcWrite(1, val);
   #endif
+#elif PWM_DIRECT
+  OCR1B = val;                     // already capped to MAX_HEATER_PWM above
+  TCCR1A |= _BV(COM1B1);
 #else
-  analogWrite(HEATER_PIN, constrain(val, 0, MAX_HEATER_PWM));
+  analogWrite(HEATER_PIN, val);   // already capped to MAX_HEATER_PWM above
 #endif
   heaterPwmOut = (uint8_t)val;
+}
+
+// Both outputs in one call
+static void setOutputs(uint16_t heater, uint16_t fan) {
+  setHeaterPWM(heater);
+  setFanPWM(fan);
+}
+
+// Safety state: heater hard off, fan at full speed to purge the hot air.
+// (Used by every safety path below.)
+static void forceSafeOutputs() {
+  HEATER_PIN_LOW();
+  setOutputs(0, 255);
 }
 
 // ============================================================================
@@ -146,33 +174,38 @@ void setDirectServo(int angle) {
 // ============================================================================
 void initControlPins() {
   // Heater & Fan MOSFET control pins driven LOW initially for boot safety
+#if PWM_DIRECT
+  // Classic Nano: set the pins low, then make them outputs (pinMode() costs ~100 bytes).
+  // The buttons and A7 need nothing: every pin is a plain input (no pull-up) after reset.
+  HEATER_PIN_LOW();
+  FAN_PIN_LOW();
+  DDRB |= _BV(DDB2);               // D10 heater
+  DDRD |= _BV(DDD3);               // D3  fan
+#else
   pinMode(HEATER_PIN, OUTPUT);
   pinMode(FAN_PIN, OUTPUT);
-  digitalWrite(HEATER_PIN, LOW);
-  digitalWrite(FAN_PIN, LOW);
+  HEATER_PIN_LOW();
+  FAN_PIN_LOW();
 
   // Pushbuttons with pulldown resistors on carrier board (Active-HIGH)
 #ifdef INPUT_PULLDOWN
-  pinMode(BTN_ACTION, INPUT_PULLDOWN);
-  pinMode(BTN_UP, INPUT_PULLDOWN);
-  pinMode(BTN_DOWN, INPUT_PULLDOWN);
-  if (PRINTER_SYNC_PIN >= 0) {
-    pinMode(PRINTER_SYNC_PIN, INPUT_PULLDOWN);
-  }
+  const uint8_t btnMode = INPUT_PULLDOWN;
 #else
-  pinMode(BTN_ACTION, INPUT);
-  pinMode(BTN_UP, INPUT);
-  pinMode(BTN_DOWN, INPUT);
-  if (PRINTER_SYNC_PIN >= 0) {
-    pinMode(PRINTER_SYNC_PIN, INPUT);
-  }
+  const uint8_t btnMode = INPUT;
 #endif
+  pinMode(BTN_ACTION, btnMode);
+  pinMode(BTN_UP, btnMode);
+  pinMode(BTN_DOWN, btnMode);
+  if (PRINTER_SYNC_PIN >= 0) {
+    pinMode(PRINTER_SYNC_PIN, btnMode);
+  }
 #if defined(ESP32)
   analogReadResolution(12);
   analogSetPinAttenuation(NTC_PIN, ADC_11db);
 #else
   pinMode(NTC_PIN, INPUT);
 #endif
+#endif  // PWM_DIRECT
 
 #if BOARD_HAS_SERVO
   // Attach Damper Servo
@@ -185,8 +218,7 @@ void initControlPins() {
   #if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
     ledcAttach(FAN_PIN, 5000, 8);
     ledcAttach(HEATER_PIN, 5000, 8);
-    setFanPWM(0);
-    setHeaterPWM(0);
+    setOutputs(0, 0);
   #else
     ledcSetup(0, 5000, 8);
     ledcAttachPin(FAN_PIN, 0);
@@ -196,18 +228,18 @@ void initControlPins() {
     ledcWrite(1, 0);
   #endif
 #else
-  setFanPWM(0);
-  setHeaterPWM(0);
+  setOutputs(0, 0);
 #endif
 
-  // Configure PID loop limits and initial setpoint (capped at 60% / 153 to protect 8.3A fuse)
+  // PID gains (defaults; autocalibrated gains are loaded later by heaterCtlInit()),
+  // limits and initial setpoint (duty capped at MAX_HEATER_PWM)
+  heaterPID.Kp = HEATER_PID_KP;
+  heaterPID.Ki = HEATER_PID_KI;
+  heaterPID.Kd = HEATER_PID_KD;
   heaterPID.setDirection(NORMAL);
   heaterPID.setLimits(0, MAX_HEATER_PWM);
   heaterPID.setpoint = targetTemp;
   loadPIDParameters();
-  static uint8_t sh1107Resolution = 0;
-  sh1107Resolution = EEPROM.read(EEPROM_SH1107_RES_ADDR);
-  if (sh1107Resolution == 0xFF) sh1107Resolution = 0;
 }
 
 void setPIDParameters(float kp, float ki, float kd, bool persist) {
@@ -221,60 +253,48 @@ void setPIDParameters(float kp, float ki, float kd, bool persist) {
 #if defined(ESP32) || defined(ESP8266)
     EEPROM.commit();
 #endif
-    Serial.print("[PID] Updated & Saved parameters: Kp="); Serial.print(kp); Serial.print(", Ki="); Serial.print(ki); Serial.print(", Kd="); Serial.println(kd);
-  } else {
-    Serial.print("[PID] Applied parameters in RAM: Kp="); Serial.print(kp, 3); Serial.print(", Ki="); Serial.print(ki, 3); Serial.print(", Kd="); Serial.println(kd, 3);
   }
+  Serial.print(persist ? F("[PID] Updated & Saved parameters: Kp=") : F("[PID] Applied parameters in RAM: Kp="));
+  Serial.print(kp, 3); Serial.print(F(", Ki=")); Serial.print(ki, 3); Serial.print(F(", Kd=")); Serial.println(kd, 3);
 }
 
 void loadPIDParameters() {
-  // Always use the defaults from user_config.h (old EEPROM values would bring back the very slow warm-up).
+  // Always use the defaults from user_config.h (old EEPROM values would bring back the very
+  // slow warm-up). Autocalibrated gains are loaded separately by heaterCtlInit().
+#if SERIAL_LOG_VERBOSE
   Serial.print(F("[PID] Using defaults: Kp=")); Serial.print(heaterPID.Kp, 3);
   Serial.print(F(", Ki=")); Serial.print(heaterPID.Ki, 3);
   Serial.print(F(", Kd=")); Serial.println(heaterPID.Kd, 3);
-  return;
-  float savedKp = 0.0f, savedKi = 0.0f, savedKd = 0.0f;
-  EEPROM.get(EEPROM_PID_KP_ADDR, savedKp);
-  EEPROM.get(EEPROM_PID_KI_ADDR, savedKi);
-  EEPROM.get(EEPROM_PID_KD_ADDR, savedKd);
-  if (!isnan(savedKp) && savedKp > 0.0001f && savedKp < 50.0f) {
-    heaterPID.Kp = savedKp;
-  }
-  if (!isnan(savedKi) && savedKi >= 0.0f && savedKi < 10.0f) {
-    heaterPID.Ki = savedKi;
-  }
-  if (!isnan(savedKd) && savedKd >= 0.0f && savedKd < 50.0f) {
-    heaterPID.Kd = savedKd;
-  }
-  Serial.print("[PID] Active parameters loaded: Kp="); Serial.print(heaterPID.Kp, 3); Serial.print(", Ki="); Serial.print(heaterPID.Ki, 3); Serial.print(", Kd="); Serial.println(heaterPID.Kd, 3);
+#endif
 }
 
 // ============================================================================
 // SENSOR INITIALIZATION & DIAGNOSTICS
 // ============================================================================
+
+// (Re)start the SHT40 in high-precision mode. true = sensor answered.
+static bool sht4Start() {
+  sht4Initialized = sht4.begin();
+  if (sht4Initialized) {
+    sht4.setPrecision(SHT4X_HIGH_PRECISION);
+    sensorErrorFlags &= ~ERR_SHT4X_COMM;
+  }
+  return sht4Initialized;
+}
+
 void initSensors() {
-  // Attempt initialization on primary hardware Wire bus
-  if (!sht4.begin(&Wire)) {
+  // Attempt initialization on the I2C bus (second try after a probe, as before)
+  if (!sht4Start()) {
     sensorErrorFlags |= ERR_SHT4X_COMM;
-    sht4Initialized = false;
-    Serial.println(F("[SENSOR] SHT4x begin() returned false. Attempting sensor I2C probe at 0x44..."));
-    Wire.beginTransmission(0x44);
-    if (Wire.endTransmission() == 0) {
-      Serial.println(F("[SENSOR] SHT4x acknowledged at 0x44; re-verifying communication."));
-      if (sht4.begin(&Wire)) {
-        sensorErrorFlags &= ~ERR_SHT4X_COMM;
-        sht4Initialized = true;
-        sht4.setPrecision(SHT4X_HIGH_PRECISION);
-        Serial.println(CTRL_FSTR(STR_SHT4X_OK));
-      }
+    LOG_INFO(Serial.println(F("[SENSOR] SHT4x begin() returned false. Attempting sensor I2C probe at 0x44...")));
+    if (liteI2cProbe(0x44)) {
+      LOG_INFO(Serial.println(F("[SENSOR] SHT4x acknowledged at 0x44; re-verifying communication.")));
+      if (sht4Start()) LOG_INFO(Serial.println(CTRL_FSTR(STR_SHT4X_OK)));
     } else {
-      Serial.println(F("[SENSOR] WARNING: SHT4x not responding at I2C address 0x44. Check pullups & 3V3 rail."));
+      Serial.println(F("[SENSOR] WARNING: SHT4x not responding (0x44): check pull-ups / 3V3"));
     }
   } else {
-    sensorErrorFlags &= ~ERR_SHT4X_COMM;
-    sht4Initialized = true;
-    sht4.setPrecision(SHT4X_HIGH_PRECISION);
-    Serial.println(CTRL_FSTR(STR_SHT4X_OK));
+    LOG_INFO(Serial.println(CTRL_FSTR(STR_SHT4X_OK)));
   }
 
   // Check initial state of NTC thermistor
@@ -282,75 +302,58 @@ void initSensors() {
   int adc = readNTC_ADC();   // 12-bit scale
   if (adc < 20) {
     sensorErrorFlags |= ERR_NTC_DISCONNECT;
-    Serial.println(F("[SENSOR] ERROR: NTC ADC reads near 0 (NTC open / disconnected)."));
+    Serial.println(F("[SENSOR] ERROR: NTC open / disconnected (ADC ~0)"));
   } else if (adc > 4070) {
     sensorErrorFlags |= ERR_NTC_SHORT;
-    Serial.println(F("[SENSOR] ERROR: NTC ADC reads near full scale (NTC shorted)."));
+    Serial.println(F("[SENSOR] ERROR: NTC shorted (ADC full scale)"));
   } else {
-    Serial.print("[SENSOR] NTC Thermistor healthy (Raw ADC: "); Serial.print(adc); Serial.println(").");
+    LOG_INFO(Serial.print(F("[SENSOR] NTC Thermistor healthy (Raw ADC: ")); Serial.print(adc); Serial.println(F(").")));
   }
 }
 
+// ============================================================================
+// SENSOR READING (once per 100 ms control step, from loop())
+// One place reads the sensors; the safety checks, the control loop, the UI and
+// the status log all use these values ("climate"). This replaces three separate
+// read / retry / cache paths and halves the I2C traffic.
+// ============================================================================
+void updateSensors() {
+  static unsigned long lastRetry = 0;
 
-
-// Helper to retrieve human-readable error summary
-bool sht4ReadValid(sensors_event_t* hum, sensors_event_t* temp) {
-  static sensors_event_t cachedHum, cachedTemp;
-  static bool hasCached = false;
-  static unsigned long lastPoll = 0;
-  static uint8_t consecutiveFailures = 0;
-
-  if (!sht4Initialized) {
-    static unsigned long lastRetry = 0;
-    if (lastRetry == 0 || (millis() - lastRetry > 2000)) {
-      lastRetry = millis();
-      if (sht4.begin(&Wire)) {
-        sht4Initialized = true;
-        sht4.setPrecision(SHT4X_HIGH_PRECISION);
-        sensorErrorFlags &= ~ERR_SHT4X_COMM;
-        consecutiveFailures = 0;
-      }
-    }
-  }
-  if (!sht4Initialized) return false;
-
-  unsigned long now = millis();
-  if (hasCached && (now - lastPoll < 500)) {
-    if (hum) *hum = cachedHum;
-    if (temp) *temp = cachedTemp;
-    return true;
+  // Lost or never found: retry every 2 s
+  if (!sht4Initialized && (lastRetry == 0 || millis() - lastRetry > SHT4X_RETRY_MS)) {
+    lastRetry = millis();
+    if (sht4Start()) Serial.println(F("[SENSOR] SHT4x recovered"));
   }
 
-  lastPoll = now;
-  sensors_event_t h, t;
-  bool ok = sht4.getEvent(&h, &t);
-  if (ok && !isnan(t.temperature) && !isnan(h.relative_humidity) && t.temperature >= SHT4X_MIN_VALID_TEMP && t.temperature <= SHT4X_MAX_VALID_TEMP) {
-    cachedHum = h;
-    cachedTemp = t;
-    hasCached = true;
-    consecutiveFailures = 0;
+  bool ok = false;
+  if (sht4Initialized) {
+    ok = sht4.read(climate.boxTemp, climate.boxHum);
+    if (!ok) sht4Initialized = false;   // failed read: re-initialise (above) on the next steps
+  }
+
+  if (ok) {
     sensorErrorFlags &= ~ERR_SHT4X_COMM;
-    if (hum) *hum = h;
-    if (temp) *temp = t;
-    return true;
-  }
-
-  consecutiveFailures++;
-  if (consecutiveFailures >= 3) {
-    sht4Initialized = false;
-    hasCached = false;
+    // Verify temperature reading within physical bounds
+    if (climate.boxTemp < SHT4X_MIN_VALID_TEMP || climate.boxTemp > SHT4X_MAX_VALID_TEMP) {
+      sensorErrorFlags |= ERR_SHT4X_RANGE;
+      ok = false;   // implausible: not used for control or display
+    } else {
+      sensorErrorFlags &= ~ERR_SHT4X_RANGE;
+    }
+  } else {
     sensorErrorFlags |= ERR_SHT4X_COMM;
-    return false;
   }
-  if (hasCached) {
-    if (hum) *hum = cachedHum;
-    if (temp) *temp = cachedTemp;
-    return true;
-  }
-  return false;
+  climate.shtOk = ok;
+  climate.ntc = readNTC();
 }
 
-
+// Kept for compatibility (SH1107 UI and external code): the latest reading.
+bool sht4ReadValid(sensors_event_t* hum, sensors_event_t* temp) {
+  if (hum) hum->relative_humidity = climate.boxHum;
+  if (temp) temp->temperature = climate.boxTemp;
+  return climate.shtOk;
+}
 
 // ============================================================================
 // PRINTER RS485 / SYNC MONITORING
@@ -364,58 +367,58 @@ void checkPrinterSync(unsigned long &cooldownStartTimeRef) {
     if (printerActive) {
       currentSystemState = SYSTEM_ON;
       dryingStartTime = millis();
-      Serial.println(F("[SYNC] Printer active. Starting drying cycle."));
+      LOG_INFO(Serial.println(F("[SYNC] Printer active. Starting drying cycle.")));
     } else {
       currentSystemState = SYSTEM_STANDBY;
       isCooldown = true;
       cooldownStartTimeRef = millis();
-      Serial.println(F("[SYNC] Printer idle. Cooling down."));
+      LOG_INFO(Serial.println(F("[SYNC] Printer idle. Cooling down.")));
     }
   }
 }
 
 // ============================================================================
 // ADAPTIVE FAN SPEED PROFILING
+// The fan ramps towards its target at 255 counts per 2 s (one step per 50 ms).
+// Fixed point: fan8 is the duty * 256, so the 6.375 counts/step need no floats.
 // ============================================================================
-void updateFanSpeed(int heaterOutput, unsigned long cooldownStartTimeRef) {
-  static float currentFanPWM = 0.0;
+__attribute__((noinline)) void updateFanSpeed(int heaterOutput, unsigned long cooldownStartTimeRef) {
+  static uint16_t fan8 = 0;                 // current fan duty * 256
   static unsigned long lastFanUpdate = 0;
+  const uint16_t STEP8 = (255UL * 256UL * 50UL) / 2000UL;   // 6.375 * 256
   if (manualControlActive) return;
-  float targetFan = 0;
+  uint8_t targetFan = 0;
   if (isCooldown) {
     targetFan = 255;
-    if (millis() - cooldownStartTimeRef > 45000) isCooldown = false;
+    if (millis() - cooldownStartTimeRef > COOLDOWN_FAN_MS) isCooldown = false;
   } else if (currentSystemState == SYSTEM_ON) {
-    targetFan = max(89.0, (heaterOutput / 255.0) * 255.0);
+    targetFan = (heaterOutput > 89) ? heaterOutput : 89;   // at least 35 %, else follow the heater duty
   } else if (currentSystemState == SYSTEM_STEALTH) {
     targetFan = 60;
   } else if (currentSystemState == SYSTEM_STANDBY) {
-    unsigned long elapsed = (millis() - standbyCycleStart) % 315000;
-    targetFan = (elapsed < 15000) ? 102 : 0;
+    // 15 s of air circulation every 5 min 15 s
+    targetFan = (millis() % 315000UL < 15000UL) ? 102 : 0;
   }
   unsigned long now = millis();
   if (now - lastFanUpdate > 50) {
-    float step = (255.0 / 2000.0) * 50.0;
-    if (currentFanPWM < targetFan) currentFanPWM = min(currentFanPWM + step, targetFan);
-    else if (currentFanPWM > targetFan) currentFanPWM = max(currentFanPWM - step, targetFan);
-    setFanPWM((uint32_t)currentFanPWM);
+    uint16_t target8 = (uint16_t)targetFan << 8;
+    if (fan8 < target8)      fan8 = (target8 - fan8 > STEP8) ? fan8 + STEP8 : target8;
+    else if (fan8 > target8) fan8 = (fan8 - target8 > STEP8) ? fan8 - STEP8 : target8;
+    setFanPWM(fan8 >> 8);
     lastFanUpdate = now;
   }
 }
 
 void setSystemModeString(const String& modeStr) {
-  if (modeStr.equalsIgnoreCase("AUTO")) {
+  if (modeStr.equalsIgnoreCase(F("AUTO")) || modeStr.equalsIgnoreCase(F("PID")) || modeStr.equalsIgnoreCase(F("PID_ACTIVE"))) {
     currentSystemState = SYSTEM_ON;
     manualControlActive = false;
-  } else if (modeStr.equalsIgnoreCase("PID") || modeStr.equalsIgnoreCase("PID_ACTIVE")) {
-    currentSystemState = SYSTEM_ON;
-    manualControlActive = false;
-  } else if (modeStr.equalsIgnoreCase(CTRL_FSTR(STR_MODE_MANUAL)) || modeStr.equalsIgnoreCase("MANUAL_OVERRIDE")) {
+  } else if (modeStr.equalsIgnoreCase(CTRL_FSTR(STR_MODE_MANUAL)) || modeStr.equalsIgnoreCase(F("MANUAL_OVERRIDE"))) {
     manualControlActive = true;
   } else if (modeStr.equalsIgnoreCase(CTRL_FSTR(STR_MODE_STANDBY))) {
     currentSystemState = SYSTEM_STANDBY;
     manualControlActive = false;
-  } else if (modeStr.equalsIgnoreCase("OFF")) {
+  } else if (modeStr.equalsIgnoreCase(F("OFF"))) {
     currentSystemState = SYSTEM_OFF;
     manualControlActive = false;
   }
@@ -426,40 +429,51 @@ void setSystemModeString(const String& modeStr) {
 // ============================================================================
 static bool s_pendingCooldown = false;   // consumed in runDehumidificationLogic()
 static bool s_humHold = false;           // Target Humidity mode: target reached, heater resting
-bool startDrying() {
-  if (safetyTriggered || sensorErrorFlags != SENSOR_OK) {
-    Serial.println(F("[CONTROL] Start refused: safety fault active."));
-    return false;
-  }
-  settingsClampAll();
+
+static bool faultActive() {
+  return safetyTriggered || sensorErrorFlags != SENSOR_OK;
+}
+
+// Box temperature setpoint for the active mode: Target Temperature mode regulates to
+// the target (capped by Max. Temperature), Target Humidity mode heats at Max. Temperature.
+static __attribute__((noinline)) float boxSetpoint() {
+  return (currentDryMode == DRY_MODE_TARGET_TEMP) ? fminf(targetTemp, maxDryTemp) : maxDryTemp;
+}
+
+// Common part of starting a drying cycle or a calibration run
+static __attribute__((noinline)) void beginRun() {
   manualControlActive = false;
   isCooldown = false;
   s_pendingCooldown = false;
-  s_humHold = false;
   dryCycleFinished = false;
+  currentSystemState = SYSTEM_ON;
+}
+
+bool startDrying() {
+  if (faultActive()) {
+    Serial.println(F("[CONTROL] Start refused: safety fault"));
+    return false;
+  }
+  settingsClampAll();
+  s_humHold = false;
   heaterCtlReset();
   tuneClearResult();
-  heaterPID.setpoint = (currentDryMode == DRY_MODE_TARGET_TEMP) ? fminf(targetTemp, maxDryTemp) : maxDryTemp;
+  heaterPID.setpoint = boxSetpoint();
   dryingStartTime = millis();
-  currentSystemState = SYSTEM_ON;
-  Serial.print(F("[CONTROL] Drying started: "));
-  Serial.println(currentDryMode == DRY_MODE_TARGET_TEMP ? F("Target Temperature mode") : F("Target Humidity mode"));
+  beginRun();
+  LOG_INFO(Serial.print(F("[CONTROL] Drying started: ")));
+  LOG_INFO(Serial.println(currentDryMode == DRY_MODE_TARGET_TEMP ? F("Target Temperature mode") : F("Target Humidity mode")));
   return true;
 }
 
 bool startCalibration(bool box) {
-  if (safetyTriggered || sensorErrorFlags != SENSOR_OK || currentSystemState == SYSTEM_ON || isBootTestActive()) {
-    Serial.println(F("[CONTROL] Calibration refused (fault, running or self-test)."));
+  if (faultActive() || currentSystemState == SYSTEM_ON || isBootTestActive()) {
+    Serial.println(F("[CONTROL] Calibration refused (fault / running / self-test)"));
     return false;
   }
-  sensors_event_t hum, temp;
-  if (!sht4ReadValid(&hum, &temp) || isnan(temp.temperature) || readNTC() <= -100.0f) return false;
-  manualControlActive = false;
-  isCooldown = false;
-  s_pendingCooldown = false;
-  dryCycleFinished = false;
-  tuneStart(temp.temperature, box);
-  currentSystemState = SYSTEM_ON;
+  if (!climate.shtOk || climate.ntc <= -100.0f) return false;
+  tuneStart(climate.boxTemp, box);
+  beginRun();
   return true;
 }
 
@@ -469,7 +483,7 @@ void stopDrying() {
   currentSystemState = SYSTEM_OFF;
   dryCycleFinished = false;
   setHeaterPWM(0);
-  Serial.println(F("[CONTROL] Drying stopped by user."));
+  LOG_INFO(Serial.println(F("[CONTROL] Drying stopped by user.")));
 }
 
 void restartDryTimer() {
@@ -486,90 +500,57 @@ void updateSystemState() {}
 
 // ============================================================================
 // CRITICAL SAFETY SHUTDOWN & SENSOR PLAUSIBILITY CHECK
+// (uses the reading taken by updateSensors() in this 100 ms step)
 // ============================================================================
+
+// "[SAFETY] <text><value> C" + newline
+static void logSafety(const __FlashStringHelper* text, float value) {
+  Serial.print(F("[SAFETY] ")); Serial.print(text); serialPrintFixed1(value); Serial.println(F(" C"));
+}
+
 bool checkSafetyShutdown() {
-  static float lastTemp = 0.0;
+  static float lastTemp = 0.0f;
   if (safetyBypassActive) {
     return false;
   }
   if (safetyTriggered) {
     // Ensure heater is fully disabled and vent fan remains on maximum speed
-    digitalWrite(HEATER_PIN, LOW);
-    setHeaterPWM(0);
-    setFanPWM(255);
+    forceSafeOutputs();
     return true;
   }
 
-  sensors_event_t humidity, temp;
-  bool shtValid = false;
-  if (!sht4Initialized) {
-    static unsigned long lastShtReinit = 0;
-    if (millis() - lastShtReinit > 5000) {
-      lastShtReinit = millis();
-      if (sht4.begin(&Wire)) {
-        sht4Initialized = true;
-        sht4.setPrecision(SHT4X_HIGH_PRECISION);
-        sensorErrorFlags &= ~ERR_SHT4X_COMM;
-        Serial.println(F("[SENSOR] SHT4x sensor recovered and re-initialized."));
-      }
-    }
+  if (sensorErrorFlags & ERR_SHT4X_RANGE) {
+    logSafety(F("SHT40 temp out of range: "), climate.boxTemp);
   }
-  if (sht4Initialized) {
-    shtValid = sht4.getEvent(&humidity, &temp);
-    if (!shtValid) {
-      // Sensor failed during getEvent; flag for re-initialization
-      sht4Initialized = false;
-    }
-  }
-
-  float ntcTemp = readNTC();
-
-  // Error handling: SHT40 Communication / Range validation
-  if (!shtValid || isnan(temp.temperature) || isnan(humidity.relative_humidity)) {
-    sensorErrorFlags |= ERR_SHT4X_COMM;
-  } else {
-    sensorErrorFlags &= ~ERR_SHT4X_COMM;
-    
-    // Verify temperature reading within physical bounds
-    if (temp.temperature < SHT4X_MIN_VALID_TEMP || temp.temperature > SHT4X_MAX_VALID_TEMP) {
-      sensorErrorFlags |= ERR_SHT4X_RANGE;
-      Serial.print("[SAFETY] Out-of-bounds SHT40 temp: "); Serial.print(temp.temperature, 1); Serial.println(" C");
-    } else {
-      sensorErrorFlags &= ~ERR_SHT4X_RANGE;
-    }
-
+  if (climate.shtOk) {
+    float t = climate.boxTemp;
     // Rate-of-change check: Sudden jump greater than threshold indicates bad wiring
-    if (lastTemp > 0.0f && fabsf(temp.temperature - lastTemp) > MAX_TEMP_CHANGE) {
+    float jump = fabsf(t - lastTemp);
+    if (lastTemp > 0.0f && jump > MAX_TEMP_CHANGE) {
       sensorErrorFlags |= ERR_TEMP_RATE_LIMIT;
       safetyTriggered = true;
-      Serial.print("[SAFETY] Erratic temperature delta detected! (Delta: "); Serial.print(fabsf(temp.temperature - lastTemp), 1); Serial.println(" C)");
+      logSafety(F("Erratic temperature jump: "), jump);
     }
-
     // Absolute maximum over-temperature trip
-    if (temp.temperature > maxSafeChamberTemp) {
+    if (t > maxSafeChamberTemp) {
       safetyTriggered = true;
-      Serial.print("[SAFETY] SHT40 Chamber over-temperature threshold exceeded: "); Serial.print(temp.temperature, 1); Serial.println(" C!");
+      logSafety(F("Chamber over-temperature: "), t);
     }
-
-    lastTemp = temp.temperature;
+    lastTemp = t;
   }
 
-  // Error handling: NTC heater element / bed over-temperature
-  // NTC directly measures the heating element / heater bed which legitimately operates hotter than the ambient chamber.
-  if (ntcTemp > 0.0f && ntcTemp > MAX_SAFE_NTC_TEMP) {
+  // NTC (outlet air behind the heater) over-temperature
+  if (climate.ntc > MAX_SAFE_NTC_TEMP) {
     safetyTriggered = true;
-    Serial.print("[SAFETY] NTC element over-temperature threshold exceeded: "); Serial.print(ntcTemp, 1); Serial.print(" C (Trip limit: "); Serial.print((float)MAX_SAFE_NTC_TEMP, 1); Serial.println(" C)!");
+    logSafety(F("NTC (outlet) over-temperature: "), climate.ntc);
   }
 
   // Trigger safety shutdown actions
   if (safetyTriggered) {
-    digitalWrite(HEATER_PIN, LOW);
-    setHeaterPWM(0);
-    setFanPWM(255);
-    Serial.println(F("[SAFETY] CRITICAL INTERLOCK ENGAGED: Heater disabled, Fan at 100%!"));
+    forceSafeOutputs();
+    Serial.println(F("[SAFETY] INTERLOCK: heater off, fan 100%"));
     return true;
   }
-
   return false;
 }
 
@@ -578,74 +559,56 @@ const char* getThermalSecurityStateString() {
     case THERMAL_SEC_NORMAL:     return "NORMAL";
     case THERMAL_SEC_PROTECTION: return "PROTECTION";
     case THERMAL_SEC_COOLDOWN:   return "COOLDOWN";
-    default:                     return STR_UNKNOWN;
+    default:                     return "UNKNOWN";
   }
 }
 
 // ============================================================================
 // THERMAL SECURITY MONITORING STATE MACHINE (100ms CADENCE)
+//   NORMAL     -> PROTECTION  on over-temperature or any sensor fault
+//   PROTECTION -> COOLDOWN    after 3 s
+//   COOLDOWN   -> NORMAL      after 15 s without any critical condition
+// Heater off and fan at 100 % in PROTECTION and COOLDOWN.
 // ============================================================================
 void updateThermalSecurityMonitor() {
-  static unsigned long protectionEnteredTime = 0;
-  static unsigned long cooldownEnteredTime = 0;
-  static const unsigned long PROTECTION_CONFIRM_MS = 3000UL;
-  static const unsigned long THERMAL_COOLDOWN_MS   = 15000UL;
+  static unsigned long stateEnteredTime = 0;
+  const unsigned long PROTECTION_CONFIRM_MS = 3000UL;
+  const unsigned long THERMAL_COOLDOWN_MS   = 15000UL;
 
   if (safetyBypassActive) {
     thermalSecurityState = THERMAL_SEC_NORMAL;
     return;
   }
 
-  sensors_event_t humidity, temp;
-  bool shtValid = sht4ReadValid(&humidity, &temp);
-  float ntcTemp = readNTC();
-
-  bool chamberOverTemp = (shtValid && !isnan(temp.temperature) && temp.temperature > maxSafeChamberTemp);
-  bool ntcOverTemp = (ntcTemp > 0.0f && ntcTemp > MAX_SAFE_NTC_TEMP);
-  bool sensorFault = (sensorErrorFlags != SENSOR_OK);
-  bool criticalCondition = (chamberOverTemp || ntcOverTemp || sensorFault);
-
+  bool chamberOverTemp = climate.shtOk && climate.boxTemp > maxSafeChamberTemp;
+  bool ntcOverTemp = climate.ntc > MAX_SAFE_NTC_TEMP;
+  bool criticalCondition = chamberOverTemp || ntcOverTemp || sensorErrorFlags != SENSOR_OK;
   unsigned long now = millis();
 
-  switch (thermalSecurityState) {
-    case THERMAL_SEC_NORMAL:
-      if (criticalCondition || safetyTriggered) {
-        thermalSecurityState = THERMAL_SEC_PROTECTION;
-        protectionEnteredTime = now;
-        safetyTriggered = true;
-        digitalWrite(HEATER_PIN, LOW);
-        setHeaterPWM(0);
-        setFanPWM(255);
-        Serial.println(F("[THERMAL-SEC] NORMAL -> PROTECTION: Safety limit or sensor fault detected!"));
-      }
-      break;
+  if (thermalSecurityState == THERMAL_SEC_NORMAL) {
+    if (!criticalCondition && !safetyTriggered) return;
+    thermalSecurityState = THERMAL_SEC_PROTECTION;
+    stateEnteredTime = now;
+    Serial.println(F("[THERMAL-SEC] NORMAL -> PROTECTION: limit or sensor fault"));
+  }
 
-    case THERMAL_SEC_PROTECTION:
-      safetyTriggered = true;
-      digitalWrite(HEATER_PIN, LOW);
-      setHeaterPWM(0);
-      setFanPWM(255);
-      if (now - protectionEnteredTime >= PROTECTION_CONFIRM_MS) {
-        thermalSecurityState = THERMAL_SEC_COOLDOWN;
-        cooldownEnteredTime = now;
-        Serial.println(F("[THERMAL-SEC] PROTECTION -> COOLDOWN: Forcing active cooldown."));
-      }
-      break;
+  // PROTECTION or COOLDOWN: keep everything safe
+  safetyTriggered = true;
+  forceSafeOutputs();
 
-    case THERMAL_SEC_COOLDOWN:
-      safetyTriggered = true;
-      digitalWrite(HEATER_PIN, LOW);
-      setHeaterPWM(0);
-      setFanPWM(255);
-      if (criticalCondition) {
-        cooldownEnteredTime = now;
-      } else if (now - cooldownEnteredTime >= THERMAL_COOLDOWN_MS) {
-        thermalSecurityState = THERMAL_SEC_NORMAL;
-        safetyTriggered = false;
-        sensorErrorFlags = SENSOR_OK;
-        Serial.println(F("[THERMAL-SEC] COOLDOWN -> NORMAL: Thermal conditions safe, recovery complete."));
-      }
-      break;
+  if (thermalSecurityState == THERMAL_SEC_PROTECTION) {
+    if (now - stateEnteredTime >= PROTECTION_CONFIRM_MS) {
+      thermalSecurityState = THERMAL_SEC_COOLDOWN;
+      stateEnteredTime = now;
+      Serial.println(F("[THERMAL-SEC] PROTECTION -> COOLDOWN"));
+    }
+  } else if (criticalCondition) {
+    stateEnteredTime = now;                          // COOLDOWN: restart the 15 s
+  } else if (now - stateEnteredTime >= THERMAL_COOLDOWN_MS) {
+    thermalSecurityState = THERMAL_SEC_NORMAL;
+    safetyTriggered = false;
+    sensorErrorFlags = SENSOR_OK;
+    Serial.println(F("[THERMAL-SEC] COOLDOWN -> NORMAL: safe again"));
   }
 }
 
@@ -664,48 +627,41 @@ static void checkHeaterRunaway(float boxT, float ntc) {
     safetyTriggered = true;
     sensorErrorFlags |= ERR_THERMAL_RUNAWAY;
     if (tuneActive()) { tuneAbort(); currentSystemState = SYSTEM_OFF; }
-    Serial.println(F("[SAFETY] HEATER NOT HEATING: 60 s at high power, outlet air not warmer than the box!"));
-    digitalWrite(HEATER_PIN, LOW);
-    setHeaterPWM(0);
-    setFanPWM(255);
+    Serial.println(F("[SAFETY] HEATER NOT HEATING (60 s high power, outlet not warmer)"));
+    forceSafeOutputs();
   }
 }
 
 // ============================================================================
-// MAIN DEHUMIDIFICATION & TEMPERATURE CONTROL LOOP
+// MAIN DEHUMIDIFICATION & TEMPERATURE CONTROL LOOP (every 100 ms)
 // ============================================================================
 void runDehumidificationLogic(unsigned long &cooldownStartTimeRef, unsigned long &bootTestStartTimeRef) {
   if (manualControlActive) {
-    setHeaterPWM(manualHeaterPWM);
-    setFanPWM(manualFanPWM);
+    setOutputs(manualHeaterPWM, manualFanPWM);
     return;
   }
 
   // Check safety trips first before enabling heating element
   if (checkSafetyShutdown()) return;
 
-  // Initial 21-second boot-up full-power run (30% reduced from 30s) for fans and heater, then switch off
+  // Initial 21-second boot-up full-power run for fans and heater, then switch off
   if (bootTestActive) {
     if (uiSplashActive()) {
-      setHeaterPWM(0);
-      setFanPWM(0);
+      setOutputs(0, 0);
       return;
     }
     if (bootTestStartTimeRef == 0) {
       bootTestStartTimeRef = millis();
-      Serial.println(F("[BOOT] Running fans and heater at full power for 21 seconds..."));
+      LOG_INFO(Serial.println(F("[BOOT] Running fans and heater at full power for 21 seconds...")));
     }
-    if (millis() - bootTestStartTimeRef < 21000UL) {
-      setHeaterPWM(MAX_HEATER_PWM);
-      setFanPWM(255);
+    if (millis() - bootTestStartTimeRef < BOOT_TEST_MS) {
+      setOutputs(MAX_HEATER_PWM, 255);
       return;
-    } else {
-      bootTestActive = false;
-      setHeaterPWM(0);
-      setFanPWM(0);
-      currentSystemState = SYSTEM_OFF;
-      Serial.println(F("[BOOT] 21-second boot-up run complete. Fans and heater switched off."));
     }
+    bootTestActive = false;
+    setOutputs(0, 0);
+    currentSystemState = SYSTEM_OFF;
+    LOG_INFO(Serial.println(F("[BOOT] 21-second boot-up run complete. Fans and heater switched off.")));
   }
 
   // Cool-down fan run requested by stopDrying() or by a finished cycle
@@ -715,73 +671,63 @@ void runDehumidificationLogic(unsigned long &cooldownStartTimeRef, unsigned long
     cooldownStartTimeRef = millis();
   }
 
-  if (currentSystemState != SYSTEM_ON || isCooldown) {
+  if (currentSystemState != SYSTEM_ON || isCooldown || !climate.shtOk) {
     setHeaterPWM(0);
     updateFanSpeed(0, cooldownStartTimeRef);
+    // Sensor reading failure guard
+    if (currentSystemState == SYSTEM_ON && !isCooldown) {
+      Serial.println(F("[CONTROL] WARNING: no sensor reading, heater off"));
+    }
     return;
   }
 
-  // Sample SHT4x and NTC sensors
-  sensors_event_t humidity, temp;
-  bool gotEvent = sht4ReadValid(&humidity, &temp);
+  float boxT = climate.boxTemp;
+  float ntc = climate.ntc;
+  int output;
 
-  // Sensor reading failure guard
-  if (!gotEvent || isnan(temp.temperature)) {
-    setHeaterPWM(0);
-    updateFanSpeed(0, cooldownStartTimeRef);
-    Serial.println(F("[CONTROL] WARNING: Sensor read failed during active heating cycle. Heater disabled."));
-    return;
-  }
-
-  float ntc = readNTC();
-
-  // ---- Autocalibrate heater ------------------------------------------------
   if (tuneActive()) {
-    int out = tuneStep(temp.temperature, ntc, heaterPwmOut);
+    // ---- Autocalibrate heater ------------------------------------------------
+    output = tuneStep(boxT, ntc, heaterPwmOut);
     if (!tuneActive()) {                    // finished, failed or aborted this step
       currentSystemState = SYSTEM_OFF;
       s_pendingCooldown = true;
-      out = 0;
+      output = 0;
     }
-    setHeaterPWM(out);
-    updateFanSpeed(heaterPwmOut, cooldownStartTimeRef);
-    checkHeaterRunaway(temp.temperature, ntc);
-    return;
-  }
-
-  // Timer (both modes; 0 = indefinite, only selectable in Target Humidity mode)
-  bool timeExpired = (targetTimeSeconds > 0) && ((millis() - dryingStartTime) >= targetTimeSeconds * 1000UL);
-  float rh = humidity.relative_humidity;
-  bool humReached = (currentDryMode == DRY_MODE_TARGET_HUM) && !isnan(rh) && rh <= targetHumidity;
-
-  if (timeExpired || (HUM_MODE_STOP_AT_TARGET && humReached)) {
-    currentSystemState = SYSTEM_STANDBY;
-    dryCycleFinished = true;
-    s_pendingCooldown = true;
-    setHeaterPWM(0);
-    Serial.println(timeExpired ? F("[CONTROL] Dry timer finished. Moving to STANDBY.")
-                               : F("[CONTROL] Target humidity reached. Moving to STANDBY."));
-    return;
-  }
-
-  // Box setpoint per mode. Max. Temperature caps both modes.
-  float boxSp;
-  if (currentDryMode == DRY_MODE_TARGET_TEMP) {
-    boxSp = fminf(targetTemp, maxDryTemp);
   } else {
+    // Timer (both modes; 0 = indefinite, only selectable in Target Humidity mode)
+    bool timeExpired = (getDryRemainingSeconds() == 0);   // -1 = indefinite timer
+    float rh = climate.boxHum;
+    bool humMode = (currentDryMode == DRY_MODE_TARGET_HUM);
+    bool humReached = humMode && rh <= targetHumidity;
+
+    if (timeExpired || (HUM_MODE_STOP_AT_TARGET && humReached)) {
+      currentSystemState = SYSTEM_STANDBY;
+      dryCycleFinished = true;
+      s_pendingCooldown = true;
+      setHeaterPWM(0);
+      LOG_INFO(Serial.println(timeExpired ? F("[CONTROL] Dry timer finished. Moving to STANDBY.")
+                                          : F("[CONTROL] Target humidity reached. Moving to STANDBY.")));
+      return;
+    }
+
+    // Box setpoint per mode. Max. Temperature caps both modes.
     // Target Humidity: heat at the max temperature while RH is above target,
     // rest the heater once reached, resume after HUM_MODE_HYSTERESIS %RH rise.
-    if (humReached) s_humHold = true;
-    else if (!isnan(rh) && rh >= targetHumidity + HUM_MODE_HYSTERESIS) s_humHold = false;
-    boxSp = maxDryTemp;
-  }
-  bool rest = (currentDryMode == DRY_MODE_TARGET_HUM) && s_humHold;
+    float boxSp = boxSetpoint();
+    if (humReached) {
+      s_humHold = true;
+    } else if (humMode && rh >= targetHumidity + HUM_MODE_HYSTERESIS) {
+      s_humHold = false;
+    }
+    bool rest = humMode && s_humHold;
 
-  // Box loop (SHT40) asks for heat, outlet loop (NTC) limits it, hard cut in setHeaterPWM.
-  int output = heaterCtlCompute(temp.temperature, boxSp, ntc, rest);
+    // Box loop (SHT40) asks for heat, outlet loop (NTC) limits it, hard cut in setHeaterPWM.
+    output = heaterCtlCompute(boxT, boxSp, ntc, rest);
+  }
+
   setHeaterPWM(output);
   updateFanSpeed(heaterPwmOut, cooldownStartTimeRef);
-  checkHeaterRunaway(temp.temperature, ntc);
+  checkHeaterRunaway(boxT, ntc);
 }
 
 bool isBootTestActive() {
@@ -791,6 +737,6 @@ bool isBootTestActive() {
 unsigned long getBootTestRemainingSeconds(unsigned long bootTestStartTimeRef) {
   if (!bootTestActive || bootTestStartTimeRef == 0) return 0;
   unsigned long elapsed = millis() - bootTestStartTimeRef;
-  if (elapsed >= 21000UL) return 0;
-  return (21000UL - elapsed + 999UL) / 1000UL;
+  if (elapsed >= BOOT_TEST_MS) return 0;
+  return (BOOT_TEST_MS - elapsed + 999UL) / 1000UL;
 }

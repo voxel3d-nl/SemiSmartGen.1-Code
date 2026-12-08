@@ -16,7 +16,15 @@ struct __attribute__((packed)) StoredSettings {
   uint16_t timerMin;    // minutes, 0 = indefinite
 };
 
-static StoredSettings s_lastSaved;
+// Flash-based EEPROM emulation (ESP32, Nano R4, ...) rewrites a whole page on every
+// commit, so unchanged settings are not saved again. On AVR, EEPROM.put() already
+// skips bytes that did not change, so no copy is kept there (saves flash and RAM).
+#if !defined(__AVR__)
+  #define SETTINGS_KEEP_LAST_SAVED 1
+  static StoredSettings s_lastSaved;
+#else
+  #define SETTINGS_KEEP_LAST_SAVED 0
+#endif
 
 static inline uint8_t clampU8(int v, int lo, int hi) {
   if (v < lo) v = lo;
@@ -33,11 +41,12 @@ uint8_t settingsMaxTempLimit() {
   return (uint8_t)lim;
 }
 
-uint16_t settingsTimerMinutes() {
+// (noinline: one shared copy of the 32-bit divide / multiply, smaller on the Nano)
+__attribute__((noinline)) uint16_t settingsTimerMinutes() {
   return (uint16_t)(targetTimeSeconds / 60UL);
 }
 
-void settingsSetTimerMinutes(uint16_t minutes) {
+__attribute__((noinline)) void settingsSetTimerMinutes(uint16_t minutes) {
   targetTimeSeconds = (unsigned long)minutes * 60UL;
 }
 
@@ -79,23 +88,29 @@ void settingsLoad() {
     targetTemp     = s.targetTemp;
     maxDryTemp     = s.maxTemp;
     settingsSetTimerMinutes(s.timerMin);
-    Serial.println(F("[SETTINGS] Loaded dryer settings from EEPROM."));
+    LOG_INFO(Serial.println(F("[SETTINGS] Loaded dryer settings from EEPROM.")));
   } else {
-    Serial.println(F("[SETTINGS] No stored dryer settings, using defaults."));
+    LOG_INFO(Serial.println(F("[SETTINGS] No stored dryer settings, using defaults.")));
   }
   settingsClampAll();
   heaterPID.setpoint = targetTemp;
+#if SETTINGS_KEEP_LAST_SAVED
   s_lastSaved = snapshot();
+#endif
 }
 
 void settingsSave() {
   settingsClampAll();
   StoredSettings s = snapshot();
+#if SETTINGS_KEEP_LAST_SAVED
   if (memcmp(&s, &s_lastSaved, sizeof(s)) == 0) return;  // nothing changed: spare the flash
+#endif
   EEPROM.put(EEPROM_DRYER_SETTINGS_ADDR, s);
 #if defined(ESP32) || defined(ESP8266)
   EEPROM.commit();
 #endif
+#if SETTINGS_KEEP_LAST_SAVED
   s_lastSaved = s;
-  Serial.println(F("[SETTINGS] Dryer settings saved."));
+#endif
+  LOG_INFO(Serial.println(F("[SETTINGS] Dryer settings saved.")));
 }

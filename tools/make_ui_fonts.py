@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""
+Generates ui_fonts.h: reduced copies of the U8g2 fonts used by UI-ssd1306.h.
+
+Why: the full U8g2 fonts contain ~190 glyphs each, but the SSD1306 UI only uses
+a few dozen characters per font. Keeping just those glyphs saves ~2.6 KB of
+flash on the classic Nano (32 KB). The glyph data itself is copied unchanged
+from U8g2, so the text looks exactly the same.
+
+The text font gets every character that appears in a string in UI-ssd1306.h
+(plus the texts that come from other files, see RUNTIME_TEXT), so it adapts by
+itself. The title, splash and big-number fonts keep only the characters
+listed below: if you add a title with a new character, add it there.
+Characters missing from a font are simply not drawn. Re-run after a change:
+
+    python3 tools/make_ui_fonts.py <path to U8g2 library>/src/clib/u8g2_fonts.c
+
+(run it in the sketch folder; U8g2 is usually in
+ Documents/Arduino/libraries/U8g2/src/clib/u8g2_fonts.c)
+"""
+import os, re, sys
+
+UPPER  = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+DIGITS = "0123456789"
+ASCII  = "".join(chr(c) for c in range(32, 127))
+DEGREE = "\xb0"
+
+# Texts shown in the text font that come from other files
+RUNTIME_TEXT = ("NORMAL PROTECTION COOLDOWN UNKNOWN"                   # getThermalSecurityStateString()
+                "Cal. aborted failed timeout Heater Box done"         # tuneResultText()
+                + DIGITS + "-.:%/" + DEGREE)                          # numbers and units
+
+
+def ui_text_chars():
+    """All characters used in string literals of UI-ssd1306.h"""
+    src = open(os.path.join(os.path.dirname(__file__), "..", "UI-ssd1306.h"), encoding="latin-1").read()
+    chars = set()
+    # string literals, except on Serial (log) lines: those are not drawn
+    src = "\n".join(l for l in src.split("\n") if "Serial" not in l)
+    for lit in re.findall(r'"((?:[^"\\]|\\.)*)"', src):
+        lit = lit.replace("\\xb0", DEGREE).replace("\\n", "")
+        chars |= set(c for c in lit if c == DEGREE or 32 <= ord(c) < 127)
+    return "".join(sorted(chars))
+
+
+# (U8g2 source font, name in ui_fonts.h, characters to keep)
+FONTS = [
+    # F_TEXT (6x10): all normal text, values, units and hints
+    ("6x10_tf",       "ui_font_text",   ui_text_chars() + RUNTIME_TEXT),
+    # F_HEAD (helvB08 bold): title bars (SETTINGS, CALIBRATING, ...) and the editor titles (menu labels)
+    ("helvB08_tf",    "ui_font_head",   "AUTOCAL. HEATER BOX CALIBRATING FAULT IDLE ON SELF-TEST SENSORS SETTINGS"
+                                        "Mode Target hum. temp. Max. Timer Autocal. heater box Sensor info Back"),
+    # F_SPLASH: "SemiSMART" on the splash screen, and "%" (F_UNIT) next to the big humidity
+    ("helvB12_tf",    "ui_font_splash", "SemiSMART%"),
+    # F_BIG: the big numbers (23.5, 4:30, 17, --.-), 24 px high
+    ("logisoso24_tn", "ui_font_big",    DIGITS + ".:-"),
+]
+
+
+def read_font(src, name):
+    """Return the raw bytes of u8g2_font_<name> from u8g2_fonts.c."""
+    m = re.search(r'u8g2_font_' + name + r'\[\d+\][^=]*=\s*((?:\s*"(?:[^"\\]|\\.)*")+)\s*;', src)
+    if not m:
+        sys.exit("font not found: " + name)
+    raw = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(1)))
+    out, i = bytearray(), 0
+    while i < len(raw):                       # decode the C string escapes
+        c = raw[i]
+        if c == "\\":
+            n = raw[i + 1]
+            if n in "01234567":
+                j, d = i + 1, ""
+                while j < len(raw) and len(d) < 3 and raw[j] in "01234567":
+                    d += raw[j]; j += 1
+                out.append(int(d, 8)); i = j; continue
+            out.append({"n": 10, "t": 9, "r": 13, '"': 34, "\\": 92, "?": 63, "'": 39}[n]); i += 2; continue
+        out.append(ord(c)); i += 1
+    return bytes(out)
+
+
+def subset(font, chars):
+    """
+    U8g2 font layout: 23-byte header, then glyph records [encoding, size, data...]
+    in ascending order, ended by a record with size 0, then the (empty) unicode table.
+    Header bytes 17-18 / 19-20 / 21-22 are offsets (from byte 23) of the first glyph
+    >= 'A', the first glyph >= 'a' and the unicode table; they are recomputed here.
+    """
+    p, keep = 23, []
+    while font[p + 1] != 0:
+        enc, size = font[p], font[p + 1]
+        if chr(enc) in chars:
+            keep.append((enc, font[p:p + size]))
+        p += size
+    tail = font[p:]
+    body, up_a, low_a = bytearray(), None, None
+    for enc, g in keep:
+        if up_a is None and enc >= ord("A"): up_a = len(body)
+        if low_a is None and enc >= ord("a"): low_a = len(body)
+        body += g
+    end = len(body)
+    hdr = bytearray(font[:23])
+    hdr[0] = len(keep)
+    hdr[17:19] = (end if up_a is None else up_a).to_bytes(2, "big")
+    hdr[19:21] = (end if low_a is None else low_a).to_bytes(2, "big")
+    hdr[21:23] = (end + 2).to_bytes(2, "big")           # unicode table follows the 0,0 end record
+    return bytes(hdr + body + tail)
+
+
+def main():
+    src = open(sys.argv[1], encoding="latin-1").read()
+    out = ["// Generated by tools/make_ui_fonts.py -- do not edit by hand.",
+           "// Reduced copies of U8g2 fonts (glyph data unchanged, unused characters removed).",
+           "// U8g2 fonts: (c) olikraus, see the U8g2 library for the font licenses.",
+           "#ifndef UI_FONTS_H", "#define UI_FONTS_H", "",
+           "#include <Arduino.h>",
+           "// Fonts live in flash; on the classic Nano that needs PROGMEM.",
+           "#if defined(__AVR__)",
+           "  #include <avr/pgmspace.h>",
+           "  #define UI_FONT_ATTR PROGMEM",
+           "#else",
+           "  #define UI_FONT_ATTR",
+           "#endif", ""]
+    for src_name, name, chars in FONTS:
+        data = subset(read_font(src, src_name), set(chars))
+        shown = "".join(sorted(set(chars))).replace(DEGREE, "(deg)")
+        out.append("// from u8g2_font_%s, %d bytes, characters: %s" % (src_name, len(data), shown))
+        out.append("static const uint8_t %s[%d] UI_FONT_ATTR = {" % (name, len(data)))
+        for i in range(0, len(data), 16):
+            out.append("  " + ",".join("0x%02x" % b for b in data[i:i + 16]) + ",")
+        out.append("};")
+        out.append("")
+    out.append("#endif")
+    open("ui_fonts.h", "w").write("\n".join(out) + "\n")
+    print("ui_fonts.h written")
+
+
+if __name__ == "__main__":
+    main()
