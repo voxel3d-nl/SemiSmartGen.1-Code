@@ -7,13 +7,13 @@
 | IDLE / ON | hold - 2 s | open Settings |
 | IDLE / ON | short SELECT | "Hold 3 s" hint |
 | Settings | + / - | move up / down (hold to scroll) |
-| Settings | SELECT | toggle mode, open an editor, Sensor info, Back |
+| Settings | SELECT | toggle mode, open an editor, Info, Back |
 | Editor | + / - | change value (hold = auto-repeat, faster after 2 s) |
 | Editor | SELECT | save (EEPROM) |
 | Value editor / calibration confirm | 3 s no input | back to the menu, nothing saved (only SEL saves) |
 | Any menu | 5 s no input | back to the active main screen (unsaved edit is discarded) |
 
-Sensor info stays open until SELECT (set `UI_SENSOR_INFO_TIMEOUT 1` in ui.h to time it out too).
+Info stays open until SELECT (set `UI_SENSOR_INFO_TIMEOUT 1` in ui.h to time it out too).
 
 ## Settings
 - Mode: Hum-mode / Temp-mode
@@ -109,5 +109,5 @@ SH1107 grid: the MODE tile shows a water drop in Hum-mode and a thermometer in T
 - Main screens: temperature and humidity in 24 px digits, readable from a distance.
   IDLE: values + "SEL=start -=menu". ON: values, the target ("Target 50°C" or
   "Dry to 20% at 55°C") and "Heat xx% Fan yy%" ("LIM" while the outlet air limit
-  holds the heater back). The outlet air temperature is on the Sensor info page.
+  holds the heater back). The outlet air temperature is on the Info page.
 - All other text uses the 6x10 font; the menu shows 4 rows at a time.

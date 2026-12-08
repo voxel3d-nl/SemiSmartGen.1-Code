@@ -36,7 +36,7 @@
 #define UI_MENU_TIMEOUT_MS        5000   // back to main screen after this long without input
 #define UI_EDIT_TIMEOUT_MS        3000   // editor / confirm screen: back after this long without
                                          // input, WITHOUT saving (only SEL saves)
-#define UI_SENSOR_INFO_TIMEOUT    0      // 1 = Diagnostics page also times out after 5 s
+#define UI_SENSOR_INFO_TIMEOUT    0      // 1 = Info page also times out after 5 s
 #define UI_HIDE_UNUSED_TARGET     1      // 1 = only show the target that belongs to the active mode
 #define UI_SPLASH_MS              1500
 #define UI_TOAST_MS               1200
@@ -381,7 +381,7 @@ static const char* itemLabel(MenuItem it) {
     case MI_TIMER:       return "Timer";
     case MI_CAL_HEATER:  return "Autocal. heater";
     case MI_CAL_BOX:     return "Autocal. box";
-    case MI_SENSORS:     return "Sensor info";
+    case MI_SENSORS:     return "Info";
     case MI_BACK:        return "Back";
     default:             return "";
   }
@@ -532,7 +532,7 @@ static const char* moduleLabel(uint8_t m) {
     case MOD_TARGETS: return "TARGET";
     case MOD_TIMER:   return "TIMER";
     case MOD_CALIB:   return "CALIB";
-    case MOD_DIAG:    return "DIAG";
+    case MOD_DIAG:    return "INFO";
     default:          return "EXIT";
   }
 }
@@ -698,11 +698,11 @@ static void iconCalib(int cx, int cy) {           // three sliders
     u8g2.drawBox(xs[i] - 2, ks[i] - 2, 5, 4);
   }
 }
-static void iconDiag(int cx, int cy) {            // 2 x 2 grid
-  u8g2.drawFrame(cx - 8, cy - 8, 17, 17);
-  u8g2.drawFrame(cx - 7, cy - 7, 15, 15);
-  u8g2.drawVLine(cx, cy - 8, 17);
-  u8g2.drawHLine(cx - 8, cy, 17);
+static void iconDiag(int cx, int cy) {            // "i" in a circle (Info)
+  u8g2.drawCircle(cx, cy, 9);
+  u8g2.drawCircle(cx, cy, 8);
+  u8g2.drawBox(cx - 1, cy - 6, 3, 3);              // dot
+  u8g2.drawBox(cx - 1, cy - 1, 3, 7);              // stem
 }
 static void iconExit(int cx, int cy) {            // return arrow
   u8g2.drawTriangle(cx - 9, cy + 4, cx - 3, cy - 2, cx - 3, cy + 10);
@@ -992,9 +992,9 @@ static void drawEdit() {
   drawFooter("3s: CANCEL", "SEL: SAVE");
 }
 
-// ---- Diagnostics --------------------------------------------------------------------
+// ---- Info (sensor readings, outputs, calibration) ---------------------------
 static void drawSensors() {
-  drawHeader("DIAGNOSTICS");
+  drawHeader("INFO");
   sensors_event_t hum, temp;
   bool shtOk = sht4ReadValid(&hum, &temp) && !isnan(temp.temperature);
   float ntc = readNTC();

@@ -102,7 +102,16 @@
 #define DEFAULT_TARGET_HUMIDITY 20.0
 #define DEFAULT_TARGET_TEMP 55.0
 #define FAN_SPEED_PWM 255
-#define FAN_MIN_SPEED 100
+
+// ============================================================================
+// Fan start-up
+// Many fans don't start turning at a low PWM duty, but keep turning once they
+// run. So when the fan is started from standstill it first gets a short kick
+// at FAN_KICK_PWM, and while it runs the duty never goes below FAN_MIN_SPEED.
+// ============================================================================
+#define FAN_MIN_SPEED 100     // lowest running duty (0-255), 100 = 39 %
+#define FAN_KICK_PWM  255     // kick-start duty (0-255), 255 = 100 %
+#define FAN_KICK_MS   1000    // kick-start time in ms (0 = no kick)
 
 // ============================================================================
 // Heater power

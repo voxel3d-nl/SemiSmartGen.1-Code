@@ -95,8 +95,23 @@ static const char STR_SHT4X_OK[] FLASH_STR = "[SENSOR] SHT4x sensor successfully
   #define FAN_PIN_LOW()    digitalWrite(FAN_PIN, LOW)
 #endif
 
+// Writes the fan duty. Kick-start: when the fan goes from 0 to any duty, it
+// first runs at FAN_KICK_PWM for FAN_KICK_MS so it really starts turning
+// (applies to every caller: ramp, manual override, tuning, ...).
 static void setFanPWM(uint16_t val) {
+  static bool kicking = false;
+  static unsigned long kickStart = 0;
   if (val > 255) val = 255;
+  if (val == 0) {
+    kicking = false;
+  } else if (fanPwmOut == 0 && !kicking && FAN_KICK_MS > 0) {
+    kicking = true;                // starting from standstill
+    kickStart = millis();
+  }
+  if (kicking) {
+    if (millis() - kickStart < FAN_KICK_MS) { if (val < FAN_KICK_PWM) val = FAN_KICK_PWM; }
+    else kicking = false;
+  }
 #if PWM_DIRECT
   OCR2B = (uint8_t)val;
   TCCR2A |= _BV(COM2B1);           // connect the pin to the PWM output
@@ -399,9 +414,14 @@ __attribute__((noinline)) void updateFanSpeed(int heaterOutput, unsigned long co
     // 15 s of air circulation every 5 min 15 s
     targetFan = (millis() % 315000UL < 15000UL) ? 102 : 0;
   }
+  // Below FAN_MIN_SPEED the fan may stall: any running target is at least that.
+  if (targetFan > 0 && targetFan < FAN_MIN_SPEED) targetFan = FAN_MIN_SPEED;
   unsigned long now = millis();
   if (now - lastFanUpdate > 50) {
     uint16_t target8 = (uint16_t)targetFan << 8;
+    // Starting up: begin the ramp at the lowest running speed, not at 0
+    // (setFanPWM gives the kick-start first).
+    if (targetFan > 0 && fan8 < ((uint16_t)FAN_MIN_SPEED << 8)) fan8 = (uint16_t)FAN_MIN_SPEED << 8;
     if (fan8 < target8)      fan8 = (target8 - fan8 > STEP8) ? fan8 + STEP8 : target8;
     else if (fan8 > target8) fan8 = (fan8 - target8 > STEP8) ? fan8 - STEP8 : target8;
     setFanPWM(fan8 >> 8);
