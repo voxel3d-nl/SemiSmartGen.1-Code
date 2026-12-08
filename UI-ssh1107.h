@@ -11,9 +11,11 @@
 //
 //   Main screens   IDLE / ON (follows the system state)
 //                  hold SELECT 3 s        -> start / stop drying
-//                  press + and - together -> settings
+//                  hold - 2 s             -> settings
 //   Settings       icon grid of 6 modules: + / - move, SELECT opens,
-//                  + and - together goes back one level
+//                  EXIT tile / "Back" rows go back one level
+//   Value editor   + / - change, SELECT saves; 3 s without input -> back
+//                  WITHOUT saving (same on the calibration confirm screen)
 //   Any menu       5 s without input      -> back to the main screen
 // ============================================================================
 
@@ -32,6 +34,8 @@
 
 // ---- UI behaviour ------------------------------------------------------------
 #define UI_MENU_TIMEOUT_MS        5000   // back to main screen after this long without input
+#define UI_EDIT_TIMEOUT_MS        3000   // editor / confirm screen: back after this long without
+                                         // input, WITHOUT saving (only SEL saves)
 #define UI_SENSOR_INFO_TIMEOUT    0      // 1 = Diagnostics page also times out after 5 s
 #define UI_HIDE_UNUSED_TARGET     1      // 1 = only show the target that belongs to the active mode
 #define UI_SPLASH_MS              1500
@@ -69,6 +73,8 @@
 #define F_BIG     u8g2_font_logisoso24_tn    // digits . : only
 #define F_MIDBIG  u8g2_font_logisoso16_tn
 #define F_HUGE    u8g2_font_logisoso32_tn
+#define F_UNIT_L  u8g2_font_helvB14_tf       // big "\xb0C" / "%" next to the IDLE values
+#define F_UNIT_M  u8g2_font_helvB10_tf       // same next to the ON values
 
 // Layout (header line, footer line)
 #define HEAD_LINE_Y   15
@@ -590,18 +596,21 @@ static void drawBar(int x, int y, int w, int h, uint8_t percent) {
   if (fill > 0) u8g2.drawBox(x + 1, y + 1, fill, h - 2);
 }
 
-// Big number with a small unit to its right, centred as a group in [x0, x0+w).
-static void drawBigValue(const char* num, const char* unit, int x0, int w, int y, const uint8_t* font) {
+// Big number with its unit to the right (top aligned), centred as a group in
+// [x0, x0+w). unitFont: F_MED by default; IDLE / ON use bigger unit fonts.
+static void drawBigValue(const char* num, const char* unit, int x0, int w, int y, const uint8_t* font,
+                         const uint8_t* unitFont = F_MED) {
   u8g2.setFont(font);
   int wn = u8g2.getStrWidth(num);
   int hn = u8g2.getAscent();
-  u8g2.setFont(F_MED);
+  u8g2.setFont(unitFont);
   int wu = u8g2.getStrWidth(unit);
+  int hu = u8g2.getAscent();
   int x = x0 + (w - (wn + 3 + wu)) / 2;
   u8g2.setFont(font);
   u8g2.drawStr(x, y, num);
-  u8g2.setFont(F_MED);
-  u8g2.drawStr(x + wn + 3, y - hn + 8, unit);
+  u8g2.setFont(unitFont);
+  u8g2.drawStr(x + wn + 3, y - hn + hu, unit);
 }
 
 static void drawInfinity(int cx, int cy) {
@@ -750,13 +759,13 @@ static void drawIdle(unsigned long now) {
   u8g2.setFont(F_SMALL);
   u8g2.drawStr(4, 26, "BOX TEMP");
   if (ok) snprintf(buf, sizeof(buf), "%.1f", t); else snprintf(buf, sizeof(buf), "--.-");
-  drawBigValue(buf, DEG_C, 0, W, 54, F_BIG);
+  drawBigValue(buf, DEG_C, 0, W, 54, F_BIG, F_UNIT_L);
 
   u8g2.drawHLine(8, 61, W - 16);
   u8g2.setFont(F_SMALL);
   u8g2.drawStr(4, 72, "HUMIDITY");
   if (ok) snprintf(buf, sizeof(buf), "%.0f", h); else snprintf(buf, sizeof(buf), "--");
-  drawBigValue(buf, "%", 0, W, 100, F_BIG);
+  drawBigValue(buf, "%", 0, W, 100, F_BIG, F_UNIT_L);
 
   // Outlet air + what a start would aim for
   u8g2.setFont(F_SMALL);
@@ -802,9 +811,9 @@ static void drawOn(unsigned long now) {
   u8g2.drawStr(half + 4, 44, "HUM");
   u8g2.drawVLine(half, 37, 44);
   if (ok) snprintf(buf, sizeof(buf), "%.1f", t); else snprintf(buf, sizeof(buf), "--.-");
-  drawBigValue(buf, DEG_C, 0, half, 68, F_MIDBIG);
+  drawBigValue(buf, DEG_C, 0, half, 68, F_MIDBIG, F_UNIT_M);
   if (ok) snprintf(buf, sizeof(buf), "%.0f", h); else snprintf(buf, sizeof(buf), "--");
-  drawBigValue(buf, "%", half, half, 68, F_MIDBIG);
+  drawBigValue(buf, "%", half, half, 68, F_MIDBIG, F_UNIT_M);
   u8g2.setFont(F_SMALL);
   if (currentDryMode == DRY_MODE_TARGET_TEMP) snprintf(buf, sizeof(buf), "set %d%s", (int)lroundf(fminf(targetTemp, maxDryTemp)), DEG_C);
   else                                         snprintf(buf, sizeof(buf), "max %d%s", (int)lroundf(maxDryTemp), DEG_C);
@@ -933,7 +942,7 @@ static void drawSub() {
     drawCentered("Run heater first,", 96);
     drawCentered("then box. Empty box.", 106);
   }
-  drawFooter("[+&-] BACK", "[SEL] OPEN");
+  drawFooter("[+/-] MOVE", "[SEL] OPEN");
 }
 
 // ---- Value editor -------------------------------------------------------------------
@@ -980,7 +989,7 @@ static void drawEdit() {
   if (canDown) drawDownArrow(W / 2, 86); else drawCentered("MIN", 93);
   u8g2.setFont(F_SMALL);
   if (s_editItem == MI_TIMER) drawCentered("steps of 30 min", 107);
-  drawFooter("+&-: CANCEL", "SEL: SAVE");
+  drawFooter("3s: CANCEL", "SEL: SAVE");
 }
 
 // ---- Diagnostics --------------------------------------------------------------------
@@ -1011,7 +1020,7 @@ static void drawSensors() {
       case 4: u8g2.drawStr(3, y, "Heater PWM");
               snprintf(buf, sizeof(buf), "%u%% (%u)", pct(heaterPwmOut), heaterPwmOut);
               break;
-      default: u8g2.drawStr(3, y, "Calibrated");
+      default: u8g2.drawStr(3, y, "Calib.");
               snprintf(buf, sizeof(buf), "H:%s B:%s", heaterOutletCalibrated() ? "yes" : "no", heaterBoxCalibrated() ? "yes" : "no");
               break;
     }
@@ -1029,18 +1038,19 @@ static void drawConfirmCal() {
   char buf[32];
   u8g2.setFont(F_MED);
   if (!s_calBox) {
-    drawCentered("Tunes the outlet air", 34);
-    snprintf(buf, sizeof(buf), "loop (NTC, max %d%s).", (int)HEATER_OUTLET_MAX_C, DEG_C);
+    // Max. 20 characters per line in 6x10 (120 px), or the text is cut off.
+    drawCentered("Tunes outlet air", 34);
+    snprintf(buf, sizeof(buf), "loop: NTC, max %d%s", (int)HEATER_OUTLET_MAX_C, DEG_C);
     drawCentered(buf, 47);
   } else {
-    drawCentered("Tunes the box temp.", 34);
-    drawCentered(heaterOutletCalibrated() ? "loop (SHT40)." : "loop. Run heater first!", 47);
+    drawCentered("Tunes box temp.", 34);
+    drawCentered(heaterOutletCalibrated() ? "loop (SHT40)." : "Do heater cal first!", 47);
   }
   drawCentered("Use an empty,", 66);
   drawCentered("closed box.", 79);
   u8g2.setFont(F_HEAD);
   drawCentered(s_calBox ? "~30-120 min" : "~5-20 min", 102);
-  drawFooter("+&-: CANCEL", "SEL: START");
+  drawFooter("3s: CANCEL", "SEL: START");
 }
 
 static void drawCalibrating(unsigned long now) {
@@ -1124,7 +1134,7 @@ static void drawFrame(unsigned long now) {
 // NAVIGATION (SH1107)
 //   + / -          previous / next tile or row
 //   SELECT         open / confirm
-//   + and -        back one level (grid -> main screen)
+//   EXIT / Back    back one level (grid -> main screen)
 // ============================================================================
 static void goMain() {
   s_screen = SCR_MAIN;
@@ -1153,7 +1163,6 @@ static void handleGrid(UiEvent ev, unsigned long now) {
     case EV_MINUS:        s_gridCursor = (s_gridCursor + 1 >= MOD_COUNT) ? 0 : s_gridCursor + 1; break;
     case EV_PLUS_REPEAT:  if (s_gridCursor > 0) s_gridCursor--; break;
     case EV_MINUS_REPEAT: if (s_gridCursor + 1 < MOD_COUNT) s_gridCursor++; break;
-    case EV_COMBO:        goMain(); return;
     case EV_SELECT:
       switch (s_gridCursor) {
         case MOD_MODE:    toggleDryMode(); break;
@@ -1178,7 +1187,6 @@ static void handleSub(UiEvent ev, unsigned long now) {
     case EV_MINUS:        s_subCursor = (s_subCursor + 1 >= n) ? 0 : s_subCursor + 1; break;
     case EV_PLUS_REPEAT:  if (s_subCursor > 0) s_subCursor--; break;
     case EV_MINUS_REPEAT: if (s_subCursor + 1 < n) s_subCursor++; break;
-    case EV_COMBO:        s_screen = SCR_GRID; break;
     case EV_SELECT: {
       MenuItem it = items[s_subCursor];
       switch (it) {
@@ -1209,7 +1217,6 @@ static void handleEdit(UiEvent ev, unsigned long now) {
     case EV_PLUS_REPEAT:   editStep(true); break;
     case EV_MINUS:
     case EV_MINUS_REPEAT:  editStep(false); break;
-    case EV_COMBO:         s_screen = s_editReturn; break;   // cancel, keep old value
     case EV_SELECT:        editCommit(now); s_screen = s_editReturn; break;
     default: return;
   }
@@ -1227,13 +1234,13 @@ static void handleEvent(UiEvent ev, unsigned long now) {
     case SCR_SUB:  handleSub(ev, now); break;
     case SCR_EDIT: handleEdit(ev, now); break;
     case SCR_SENSORS:
-      if (ev == EV_SELECT || ev == EV_COMBO) { s_screen = SCR_GRID; s_dirty = true; }
+      if (ev == EV_SELECT) { s_screen = SCR_GRID; s_dirty = true; }
       break;
     case SCR_CONFIRM_CAL:
       if (ev == EV_SELECT) {
         if (startCalibration(s_calBox)) goMain();
         else { toast("Not possible", now); s_screen = SCR_SUB; s_dirty = true; }
-      } else if (ev == EV_COMBO) { s_screen = SCR_SUB; s_dirty = true; }
+      }
       break;
     default: break;
   }
@@ -1289,6 +1296,12 @@ void uiTick(unsigned long now, unsigned long bootTestStartTime) {
       }
       handleEvent(ev, now);
     }
+  }
+
+  // ---- 3 s editor / confirm timeout: back one level, nothing saved ---------
+  if (!uiInputAnyHeld() && (now - uiInputLastActivity()) >= UI_EDIT_TIMEOUT_MS) {
+    if (s_screen == SCR_EDIT)        { s_screen = s_editReturn; s_dirty = true; }
+    else if (s_screen == SCR_CONFIRM_CAL) { s_screen = SCR_SUB; s_dirty = true; }
   }
 
   // ---- 5 s menu timeout ----------------------------------------------------

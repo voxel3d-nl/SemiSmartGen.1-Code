@@ -10,21 +10,45 @@
 #define LEGAL_COPYRIGHT_NOTICE   "Copyright (c) 2024-2025 SemiSMART Open Source Contributors."
 
 // ============================================================================
-// MCU Selection (Set the desired MCU to true and all others to false)
-// Only ONE MCU option may be set to true at a time.
+// MCU Selection
+// true  = automatic: the board chosen in Tools > Board is detected at compile time
+//         (see board_detect.h). Nothing to change when you switch boards.
+// false = manual: set the desired MCU below to true and all others to false.
 // ============================================================================
-#define USE_BOARD_NANO_ESP32  true
-#define USE_BOARD_NANO_R4     false
-#define USE_BOARD_NANO        false
-#define USE_BOARD_NANO_MATTER false
+#define BOARD_AUTO_DETECT true
+
+#if BOARD_AUTO_DETECT
+  #include "board_detect.h"
+#else
+  #define USE_BOARD_NANO_ESP32  true
+  #define USE_BOARD_NANO_R4     false
+  #define USE_BOARD_NANO        false
+  #define USE_BOARD_NANO_MATTER false
+  #if USE_BOARD_NANO_ESP32
+    #define BOARD_NAME "Arduino Nano ESP32"
+  #elif USE_BOARD_NANO_R4
+    #define BOARD_NAME "Arduino Nano R4"
+  #elif USE_BOARD_NANO
+    #define BOARD_NAME "Arduino Nano"
+  #else
+    #define BOARD_NAME "Arduino Nano Matter"
+  #endif
+#endif
 
 // ============================================================================
 // Display selection: set exactly ONE to true
 //   SSD1306  128 x 64,  list menu            -> UI-ssd1306.h   (all boards)
 //   SH1107   128 x 128, icon-grid menu       -> UI-ssh1107.h   (Nano R4 / Nano ESP32 only)
+// The classic Nano only supports the SSD1306 (not enough RAM for the SH1107):
+// when the board is detected as a classic Nano, the SSD1306 is used automatically.
 // ============================================================================
-#define USE_DISPLAY_SSD1306  false
-#define USE_DISPLAY_SH1107   true 
+#if BOARD_AUTO_DETECT && USE_BOARD_NANO
+  #define USE_DISPLAY_SSD1306  true
+  #define USE_DISPLAY_SH1107   false
+#else
+  #define USE_DISPLAY_SSD1306  false
+  #define USE_DISPLAY_SH1107   true
+#endif
 
 // Set true if the UI shows upside down on your board (rotates 180 degrees).
 #define DISPLAY_ROTATE_180 false
@@ -59,6 +83,20 @@
   #define BOARD_HAS_SERVO         1
 #else
   #error "Unknown board selection! Check user_config.h"
+#endif
+
+// ============================================================================
+// Serial log detail
+//   1 = full log: boot steps, settings, PID gains, autocalibration progress, ...
+//   0 = only warnings, faults, safety events and the 5 s [STATUS] line.
+// The classic Nano defaults to 0: the full log text alone is ~4 KB of its 30 KB.
+// ============================================================================
+#ifndef SERIAL_LOG_VERBOSE
+  #if USE_BOARD_NANO
+    #define SERIAL_LOG_VERBOSE 0
+  #else
+    #define SERIAL_LOG_VERBOSE 1
+  #endif
 #endif
 
 #define DEFAULT_TARGET_HUMIDITY 20.0

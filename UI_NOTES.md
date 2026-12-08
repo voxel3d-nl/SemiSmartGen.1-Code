@@ -10,14 +10,14 @@
 | Settings | SELECT | toggle mode, open an editor, Sensor info, Back |
 | Editor | + / - | change value (hold = auto-repeat, faster after 2 s) |
 | Editor | SELECT | save (EEPROM) |
-| Editor / Settings | + and - together | cancel / back to main screen |
+| Value editor / calibration confirm | 3 s no input | back to the menu, nothing saved (only SEL saves) |
 | Any menu | 5 s no input | back to the active main screen (unsaved edit is discarded) |
 
 Sensor info stays open until SELECT (set `UI_SENSOR_INFO_TIMEOUT 1` in ui.h to time it out too).
 
 ## Settings
-- Drying mode: Hum-mode / Temp-mode
-- Target hum.: 5-80 %RH (only listed in Hum-mode)
+- Mode: Hum-mode / Temp-mode
+- Target hum.: 15-60 %RH (only listed in Hum-mode)
 - Target temp.: 30 C - Max. temp. (only listed in Temp-mode; `UI_HIDE_UNUSED_TARGET 0` shows both)
 - Max. temp.: 30 C - (safety trip `maxSafeChamberTemp` - 3 C) = 57 C by default
 - Timer: 30 min steps. Hum-mode 0:30-24:00 or Indefinite; Temp-mode 0:30-8:00.
@@ -68,7 +68,7 @@ PI gains via Tyreus-Luyben, saved to EEPROM (address 780) and loaded at boot. Ho
 Timeouts: 20 min (phase 1), 180 min (phase 2). Progress and results are also printed on Serial.
 
 ## Split calibration (update 4)
-Two separate menu items, each saves only its own loop (the menu shows "done" / "default"):
+Two separate menu items, each saves only its own loop (the 128x64 menu shows "done" / "no"):
 - Autocal. heater: outlet-air (NTC) loop only, ~5-20 min.
 - Autocal. box: box (SHT40) loop only, ~30-120 min, uses the current heater loop. Run heater first.
 EEPROM keeps a flag per loop; data from the combined version loads as both calibrated.
@@ -85,7 +85,7 @@ All UI code (button input, menus, screens, U8g2 driver) now lives in one header 
 Select in user_config.h: USE_DISPLAY_SSD1306 / USE_DISPLAY_SH1107 (exactly one true).
 semismart.ino includes the selected header; ui.cpp/ui.h/ui_input.cpp/ui_input.h are gone.
 
-SH1107 settings grid (+/- move, SEL open, + and - together = back one level):
+SH1107 settings grid (+/- move, SEL open, EXIT tile / Back rows = back one level):
 - MODE: toggles Hum-mode / Temp-mode
 - TARGET: target hum. (or target temp.) and max. temp.
 - TIMER: timer editor
@@ -97,10 +97,17 @@ wraps sideways, set SH1107_GENERIC_OFFSET true in user_config.h (U8g2 generic dr
 
 ## Menu opens with [-] held 2 s (update 7)
 - Main screen: hold [-] for 2 s to open the settings menu (progress bar "MENU" in the footer).
-  + and - together no longer opens the menu; inside the menus it still means back / cancel.
+  + and - together no longer does anything: menus are left with Back / EXIT or the timeouts.
   The held [-] is ignored after the menu opens, so it doesn't scroll on.
 - Selected item is clearer: SH1107 grid tile is solid white with black icon/text; list rows (both
   displays) get a solid bar with a pointer, other rows are plain.
 
 ## MODE tile icon (update 8)
 SH1107 grid: the MODE tile shows a water drop in Hum-mode and a thermometer in Temp-mode.
+
+## 128x64 (SSD1306) layout, readability
+- Main screens: temperature and humidity in 24 px digits, readable from a distance.
+  IDLE: values + "SEL=start -=menu". ON: values, the target ("Target 50°C" or
+  "Dry to 20% at 55°C") and "Heat xx% Fan yy%" ("LIM" while the outlet air limit
+  holds the heater back). The outlet air temperature is on the Sensor info page.
+- All other text uses the 6x10 font; the menu shows 4 rows at a time.

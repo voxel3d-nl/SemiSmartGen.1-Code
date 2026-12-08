@@ -1,6 +1,7 @@
 #include "config_helpers.h"
+#include "config.h"   // Serial (UartLite on the Nano), i2c_lite
 #include "user_config.h"
-#include <Wire.h>
+#include "i2c_lite.h"
 
 void readCharsFromEEPROM(int addr, char* outBuf, size_t maxLen) {
   if (!outBuf || maxLen == 0) return;
@@ -32,12 +33,11 @@ void scanI2CBus() {
   Serial.print(F("[I2C] Scanning I2C bus..."));
   byte count = 0;
   for (byte i = 8; i < 120; i++) {
-    Wire.beginTransmission(i);
-    if (Wire.endTransmission() == 0) {
-      Serial.print("[I2C] Found device at address 0x"); Serial.print(i, HEX);
-      if (i == 0x3C || i == 0x3D) Serial.print(" (OLED Display)");
-      else if (i == 0x44) Serial.print(" (SHT4x Temp/Hum Sensor)");
-      else if (i == 0x20 || i == 0x38) Serial.print(" (TCA6408A I/O Expander)");
+    if (liteI2cProbe(i)) {
+      Serial.print(F("[I2C] Found device at address 0x")); Serial.print(i, HEX);
+      if (i == 0x3C || i == 0x3D) Serial.print(F(" (OLED Display)"));
+      else if (i == 0x44) Serial.print(F(" (SHT4x Temp/Hum Sensor)"));
+      else if (i == 0x20 || i == 0x38) Serial.print(F(" (TCA6408A I/O Expander)"));
       Serial.println();
       count++;
     }

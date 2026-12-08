@@ -1,6 +1,7 @@
 #include "heater_control.h"
 #include "config.h"
 #include "control.h"
+#include "serial_log.h"
 
 #define CTL_DT_S 0.1f   // control step (runDehumidificationLogic runs every 100 ms)
 
@@ -47,12 +48,14 @@ void heaterCtlInit() {
       s_calFlags |= CAL_BOX;
     }
   }
+#if SERIAL_LOG_VERBOSE
   Serial.print(F("[HEATER] Heater (outlet) loop: "));
   Serial.println((s_calFlags & CAL_OUTLET) ? F("autocalibrated") : F("default gains"));
   Serial.print(F("[HEATER] Box loop: "));
   Serial.println((s_calFlags & CAL_BOX) ? F("autocalibrated") : F("default gains"));
   Serial.print(F("[HEATER] Box Kp/Ki=")); Serial.print(heaterPID.Kp, 3); Serial.print('/'); Serial.print(heaterPID.Ki, 4);
   Serial.print(F("  Outlet Kp/Ki=")); Serial.print(s_outKp, 3); Serial.print('/'); Serial.println(s_outKi, 4);
+#endif
 }
 
 // Stores both loops' current gains; `newFlag` marks the loop that was just calibrated.
@@ -101,25 +104,47 @@ bool heaterOutletCut(float ntc) {
   if (s_cut) {
     if (ntc <= HEATER_OUTLET_MAX_C - 5.0f) {
       s_cut = false;
-      Serial.println(F("[HEATER] Outlet air cooled down, heater released."));
+      Serial.println(F("[HEATER] Outlet air cooled, heater on"));
     }
   } else if (ntc >= HEATER_OUTLET_MAX_C) {
     s_cut = true;
-    Serial.print(F("[HEATER] Outlet air ")); Serial.print(ntc, 1);
+    Serial.print(F("[HEATER] Outlet air ")); serialPrintFixed1(ntc);
     Serial.println(F(" C at limit: heater OFF."));
   }
   return s_cut;
+}
+
+// Clamp to lo..hi. One shared copy: each inline float constrain() costs ~100 bytes on the Nano.
+static __attribute__((noinline)) float clampf(float v, float lo, float hi) {
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+// Clamp to the heater duty range 0..MAX_HEATER_PWM
+static float clampDuty(float v) { return clampf(v, 0.0f, MAX_HEATER_PWM); }
+
+// ============================================================================
+// Box loop: the same PI(D) step as GyverPID::getResult() (direction NORMAL, mode
+// ON_ERROR, limits 0..MAX_HEATER_PWM, dt 100 ms), on heaterPID's gains and state.
+// Written out here so it shares clampDuty() (~0.4 KB smaller on the Nano).
+// ============================================================================
+static float boxPidStep() {
+  static float prevInput = 0;
+  float error = heaterPID.setpoint - heaterPID.input;
+  float deltaInput = prevInput - heaterPID.input;
+  prevInput = heaterPID.input;
+  float out = error * heaterPID.Kp + deltaInput * heaterPID.Kd / CTL_DT_S;
+  heaterPID.integral = clampDuty(heaterPID.integral + error * heaterPID.Ki * CTL_DT_S);
+  heaterPID.output = clampDuty(out + heaterPID.integral);
+  return heaterPID.output;
 }
 
 // ============================================================================
 // Outlet limiter: PI on the NTC with tracking anti-windup
 // ============================================================================
 static float outletLimit(float ntc, float demand) {
-  const float maxOut = MAX_HEATER_PWM;
   float e = heaterOutletSetpoint() - ntc;
   float p = s_outKp * e;
-  float iNext = constrain(s_outInt + s_outKi * e * CTL_DT_S, 0.0f, maxOut);
-  float lim = constrain(p + iNext, 0.0f, maxOut);
+  float iNext = clampDuty(s_outInt + s_outKi * e * CTL_DT_S);
+  float lim = clampDuty(p + iNext);
   if (lim < demand) {
     s_outInt = iNext;                 // limiting: integrate normally
     s_limiting = true;
@@ -128,7 +153,7 @@ static float outletLimit(float ntc, float demand) {
   // Not limiting: track the applied output (anti-windup). The P term then trims the heater
   // progressively while the air approaches its setpoint, which keeps the PTC's heat soak
   // (air keeps warming for a few seconds after the heater backs off) below the hard limit.
-  s_outInt = constrain(demand - p, 0.0f, maxOut);
+  s_outInt = clampDuty(demand - p);
   s_limiting = false;
   return demand;
 }
@@ -157,7 +182,7 @@ uint8_t heaterCtlCompute(float boxT, float boxSp, float ntc, bool rest) {
     heaterPID.integral = 0;           // no wind-up during boost
     demand = MAX_HEATER_PWM;
   } else {
-    demand = heaterPID.getResult();
+    demand = boxPidStep();
     pidRan = true;
   }
 
@@ -181,6 +206,13 @@ uint8_t heaterCtlCompute(float boxT, float boxSp, float ntc, bool rest) {
 static TuneState s_tune = TUNE_IDLE;
 static const char* s_tuneMsg = "";
 
+// One measured oscillation cycle
+struct RelayCycle {
+  float amp;              // amplitude (C, half peak-to-peak)
+  float per;              // period (s)
+  float hiOut;            // mean heater duty during the high phase
+};
+
 struct Relay {
   float sp, hyst;
   bool high;
@@ -188,14 +220,20 @@ struct Relay {
   unsigned long lastHighStart;
   bool haveHighStart;
   float pvMax, pvMin;
-  double outSum;          // applied output during high phases of this cycle
-  unsigned long outN;
+  uint32_t outSum;        // sum of the applied duty during the high phase of this cycle (exact integer sum)
+  uint32_t outN;          // number of samples in outSum (100 ms each)
   uint8_t cyclesSeen;     // completed cycles incl. the warm-up cycle
   uint8_t nMeas;
-  float amp[TUNE_MAX_CYCLES], per[TUNE_MAX_CYCLES], hiOut[TUNE_MAX_CYCLES];
+  RelayCycle cyc[TUNE_MAX_CYCLES];   // newest last
 };
 static Relay s_r;
 static float s_prevOutKp, s_prevOutKi;   // restored if the run fails / is aborted
+
+// Start a new cycle: reset the peak detector and the duty average
+static void relayNewCycle() {
+  s_r.pvMax = -1000; s_r.pvMin = 1000;
+  s_r.outSum = 0; s_r.outN = 0;
+}
 
 static void relayBegin(float sp, float hyst) {
   memset(&s_r, 0, sizeof(s_r));
@@ -203,7 +241,7 @@ static void relayBegin(float sp, float hyst) {
   s_r.hyst = hyst;
   s_r.high = true;
   s_r.phaseStart = millis();
-  s_r.pvMax = -1000; s_r.pvMin = 1000;
+  relayNewCycle();
 }
 
 // Returns true when enough consistent cycles are measured.
@@ -217,37 +255,35 @@ static bool relayUpdate(float pv, uint8_t lastApplied) {
     s_r.high = false;
   } else if (!s_r.high && pv < s_r.sp - s_r.hyst) {
     // Start of a new high phase = end of a full cycle
-    if (s_r.haveHighStart) {
-      s_r.cyclesSeen++;
-      if (s_r.cyclesSeen >= 2) {      // cycle 1 starts from ambient: discard
-        uint8_t i = s_r.nMeas < TUNE_MAX_CYCLES ? s_r.nMeas : TUNE_MAX_CYCLES - 1;
-        if (s_r.nMeas >= TUNE_MAX_CYCLES) {   // shift window
-          memmove(s_r.amp, s_r.amp + 1, sizeof(float) * (TUNE_MAX_CYCLES - 1));
-          memmove(s_r.per, s_r.per + 1, sizeof(float) * (TUNE_MAX_CYCLES - 1));
-          memmove(s_r.hiOut, s_r.hiOut + 1, sizeof(float) * (TUNE_MAX_CYCLES - 1));
-        } else {
-          s_r.nMeas++;
-        }
-        s_r.amp[i] = (s_r.pvMax - s_r.pvMin) / 2.0f;
-        s_r.per[i] = (now - s_r.lastHighStart) / 1000.0f;
-        s_r.hiOut[i] = s_r.outN ? (float)(s_r.outSum / s_r.outN) : 0;
-        Serial.print(F("[TUNE] cycle ")); Serial.print(s_r.nMeas);
-        Serial.print(F(": amplitude ")); Serial.print(s_r.amp[i], 2);
-        Serial.print(F(" C, period ")); Serial.print(s_r.per[i], 1);
-        Serial.print(F(" s, heater ")); Serial.println(s_r.hiOut[i], 0);
+    if (s_r.haveHighStart && ++s_r.cyclesSeen >= 2) {      // cycle 1 starts from ambient: discard
+      if (s_r.nMeas >= TUNE_MAX_CYCLES) {                    // window full: drop the oldest
+        memmove(s_r.cyc, s_r.cyc + 1, sizeof(RelayCycle) * (TUNE_MAX_CYCLES - 1));
+      } else {
+        s_r.nMeas++;
       }
+      RelayCycle &c = s_r.cyc[s_r.nMeas - 1];
+      c.amp = (s_r.pvMax - s_r.pvMin) / 2.0f;
+      c.per = (now - s_r.lastHighStart) / 1000.0f;
+      c.hiOut = s_r.outN ? (float)s_r.outSum / s_r.outN : 0;
+#if SERIAL_LOG_VERBOSE
+      Serial.print(F("[TUNE] cycle ")); Serial.print(s_r.nMeas);
+      Serial.print(F(": amplitude ")); Serial.print(c.amp, 2);
+      Serial.print(F(" C, period ")); Serial.print(c.per, 1);
+      Serial.print(F(" s, heater ")); Serial.println(c.hiOut, 0);
+#endif
     }
     s_r.haveHighStart = true;
     s_r.lastHighStart = now;
     s_r.high = true;
-    s_r.pvMax = -1000; s_r.pvMin = 1000;
-    s_r.outSum = 0; s_r.outN = 0;
+    relayNewCycle();
 
     if (s_r.nMeas >= TUNE_CYCLES) {
       // last TUNE_CYCLES amplitudes must agree within 40 %
-      uint8_t n = s_r.nMeas, a = n - TUNE_CYCLES;
       float mn = 1e9f, mx = 0;
-      for (uint8_t k = a; k < n; k++) { mn = fminf(mn, s_r.amp[k]); mx = fmaxf(mx, s_r.amp[k]); }
+      for (uint8_t k = s_r.nMeas - TUNE_CYCLES; k < s_r.nMeas; k++) {
+        mn = fminf(mn, s_r.cyc[k].amp);
+        mx = fmaxf(mx, s_r.cyc[k].amp);
+      }
       if (mn > 0 && mx / mn < 1.4f) return true;
     }
   }
@@ -256,50 +292,59 @@ static bool relayUpdate(float pv, uint8_t lastApplied) {
 
 // Tyreus-Luyben PI from the last TUNE_CYCLES cycles. false = measurement unusable.
 static bool relayGains(float &kp, float &ki) {
-  uint8_t n = s_r.nMeas, a = n - TUNE_CYCLES;
   float amp = 0, per = 0, hi = 0;
-  for (uint8_t k = a; k < n; k++) { amp += s_r.amp[k]; per += s_r.per[k]; hi += s_r.hiOut[k]; }
+  for (uint8_t k = s_r.nMeas - TUNE_CYCLES; k < s_r.nMeas; k++) {
+    amp += s_r.cyc[k].amp; per += s_r.cyc[k].per; hi += s_r.cyc[k].hiOut;
+  }
   amp /= TUNE_CYCLES; per /= TUNE_CYCLES; hi /= TUNE_CYCLES;
   float d = hi / 2.0f;                       // relay swings 0 .. hi
   if (amp < 0.1f || per < 1.0f || d < 5.0f) return false;
   float ku = 4.0f * d / (3.14159265f * amp);
   kp = ku / 3.2f;
   ki = kp / (2.2f * per);
+#if SERIAL_LOG_VERBOSE
   Serial.print(F("[TUNE] Ku=")); Serial.print(ku, 2); Serial.print(F(" Pu=")); Serial.print(per, 1);
   Serial.print(F(" s -> Kp=")); Serial.print(kp, 3); Serial.print(F(" Ki=")); Serial.println(ki, 4);
+#endif
   return gainsSane(kp, ki);
 }
-
-static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 bool tuneStart(float boxT, bool box) {
   s_prevOutKp = s_outKp;
   s_prevOutKi = s_outKi;
   s_tuneMsg = "";
   heaterCtlReset();
+  float sp;
   if (!box) {
     // Heater (outlet air) loop: relay around a point safely below the outlet setpoint
-    float sp = clampf(fmaxf(heaterOutletSetpoint() - 9.0f, boxT + 8.0f), 35.0f, heaterOutletSetpoint() - 5.0f);
+    sp = clampf(fmaxf(heaterOutletSetpoint() - 9.0f, boxT + 8.0f), 35.0f, heaterOutletSetpoint() - 5.0f);
     relayBegin(sp, TUNE_OUTLET_HYST);
     s_tune = TUNE_OUTLET;
-    Serial.print(F("[TUNE] Heater (outlet air) calibration, relay at ")); Serial.print(sp, 1); Serial.println(F(" C"));
   } else {
     // Box loop: relay on the SHT40, heat limited by the current outlet loop
-    float sp = clampf(boxT + 8.0f, 35.0f, fminf(45.0f, maxDryTemp - 2.0f));
+    sp = clampf(boxT + 8.0f, 35.0f, fminf(45.0f, maxDryTemp - 2.0f));
     relayBegin(sp, TUNE_BOX_HYST);
     s_tune = TUNE_BOX;
-    Serial.print(F("[TUNE] Box calibration, relay at ")); Serial.print(sp, 1); Serial.println(F(" C"));
-    if (!(s_calFlags & CAL_OUTLET)) Serial.println(F("[TUNE] Note: heater loop not calibrated yet (run Autocal. heater first for best results)."));
   }
+#if SERIAL_LOG_VERBOSE
+  Serial.print(box ? F("[TUNE] Box calibration, relay at ") : F("[TUNE] Heater (outlet air) calibration, relay at "));
+  Serial.print(sp, 1); Serial.println(F(" C"));
+  if (box && !(s_calFlags & CAL_OUTLET)) Serial.println(F("[TUNE] Note: heater loop not calibrated yet (run Autocal. heater first for best results)."));
+#endif
   return true;
+}
+
+// Run ended without new gains: put the previous outlet gains back
+static void tuneEnd(TuneState state, const char* msg) {
+  s_tune = state;
+  s_tuneMsg = msg;
+  s_outKp = s_prevOutKp;
+  s_outKi = s_prevOutKi;
 }
 
 void tuneAbort() {
   if (tuneActive()) {
-    s_tune = TUNE_ABORTED;
-    s_tuneMsg = "Cal. aborted";
-    s_outKp = s_prevOutKp;
-    s_outKi = s_prevOutKi;
+    tuneEnd(TUNE_ABORTED, "Cal. aborted");
     Serial.println(F("[TUNE] Aborted."));
   }
 }
@@ -314,49 +359,36 @@ unsigned long tunePhaseElapsedS() { return (millis() - s_r.phaseStart) / 1000UL;
 const char* tuneResultText() { return s_tuneMsg; }
 
 static void tuneFail(const char* msg) {
-  s_tune = TUNE_FAILED;
-  s_tuneMsg = msg;
-  s_outKp = s_prevOutKp;
-  s_outKi = s_prevOutKi;
+  tuneEnd(TUNE_FAILED, msg);
   Serial.print(F("[TUNE] Failed: ")); Serial.println(msg);
 }
 
 uint8_t tuneStep(float boxT, float ntc, uint8_t lastApplied) {
+  if (!tuneActive()) return 0;
+  bool box = (s_tune == TUNE_BOX);      // false: heater (outlet air) loop
   unsigned long elapsed = millis() - s_r.phaseStart;
 
-  if (s_tune == TUNE_OUTLET) {
-    if (relayUpdate(ntc, lastApplied)) {
-      float kp, ki;
-      if (!relayGains(kp, ki)) { tuneFail("Cal. failed"); return 0; }
-      s_outKp = kp;
-      s_outKi = ki;
-      s_outInt = MAX_HEATER_PWM;
-      saveGains(CAL_OUTLET);
-      s_tune = TUNE_DONE;
-      s_tuneMsg = "Heater cal. done";
-      Serial.println(F("[TUNE] Heater loop done, gains saved."));
-      return 0;
-    }
-    if (elapsed > TUNE_OUTLET_TIMEOUT) { tuneFail("Cal. timeout"); return 0; }
-    return s_r.high ? MAX_HEATER_PWM : 0;
-  }
-
-  if (s_tune == TUNE_BOX) {
-    if (relayUpdate(boxT, lastApplied)) {
-      float kp, ki;
-      if (!relayGains(kp, ki)) { tuneFail("Cal. failed"); return 0; }
+  if (relayUpdate(box ? boxT : ntc, lastApplied)) {
+    float kp, ki;
+    if (!relayGains(kp, ki)) { tuneFail("Cal. failed"); return 0; }
+    if (box) {
       heaterPID.Kp = kp;
       heaterPID.Ki = ki;
       heaterPID.Kd = 0;
-      saveGains(CAL_BOX);
-      s_tune = TUNE_DONE;
-      s_tuneMsg = "Box cal. done";
-      Serial.println(F("[TUNE] Box loop done, gains saved."));
-      return 0;
+    } else {
+      s_outKp = kp;
+      s_outKi = ki;
+      s_outInt = MAX_HEATER_PWM;
     }
-    if (elapsed > TUNE_BOX_TIMEOUT) { tuneFail("Cal. timeout"); return 0; }
-    // High phase: as much heat as the outlet limit allows (same as normal operation)
-    return s_r.high ? (uint8_t)lroundf(outletLimit(ntc, MAX_HEATER_PWM)) : 0;
+    saveGains(box ? CAL_BOX : CAL_OUTLET);
+    s_tune = TUNE_DONE;
+    s_tuneMsg = box ? "Box cal. done" : "Heater cal. done";
+    Serial.println(box ? F("[TUNE] Box loop done, gains saved.") : F("[TUNE] Heater loop done, gains saved."));
+    return 0;
   }
-  return 0;
+  if (elapsed > (box ? TUNE_BOX_TIMEOUT : TUNE_OUTLET_TIMEOUT)) { tuneFail("Cal. timeout"); return 0; }
+  if (!s_r.high) return 0;
+  // High phase. Heater loop: full power. Box loop: as much heat as the outlet limit
+  // allows (same as normal operation).
+  return box ? (uint8_t)lroundf(outletLimit(ntc, MAX_HEATER_PWM)) : MAX_HEATER_PWM;
 }

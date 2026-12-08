@@ -2,7 +2,7 @@
 #define CONTROL_H
 
 #include "config.h"
-#include <Adafruit_SHT4x.h>
+#include "sht4x_lite.h"   // small built-in SHT40 driver (replaces Adafruit_SHT4x, saves ~3 KB flash)
 #include <GyverPID.h>
 // Servo class is provided by config.h for ESP32, or <Servo.h> for others
 
@@ -50,10 +50,19 @@ enum SensorErrorCode {
   ERR_THERMAL_RUNAWAY = (1 << 5)   // Heater active without temperature response
 };
 
+// Latest sensor values, refreshed by updateSensors() every 100 ms.
+struct ClimateReading {
+  float boxTemp;   // SHT40 chamber temperature (C)
+  float boxHum;    // SHT40 relative humidity (%)
+  float ntc;       // NTC outlet air temperature (C), <= -100 = no valid reading
+  bool shtOk;      // boxTemp / boxHum are a valid, plausible reading
+};
+
 // ============================================================================
 // EXTERN VARIABLES
 // ============================================================================
-extern Adafruit_SHT4x sht4;
+extern ClimateReading climate;
+extern Sht4xLite sht4;
 #if BOARD_HAS_SERVO
 extern Servo mainServo;
 #endif
@@ -78,13 +87,14 @@ extern uint16_t sensorErrorFlags;
 extern uint8_t displayTimeoutMinutes;
 extern float maxSafeChamberTemp;
 extern ThermalSecurityState thermalSecurityState;
-extern bool sht4ReadValid(sensors_event_t* hum, sensors_event_t* temp);
+extern bool sht4ReadValid(sensors_event_t* hum, sensors_event_t* temp);   // = climate (compatibility)
 
 // ============================================================================
 // FUNCTION PROTOTYPES
 // ============================================================================
 void initControlPins();
 void initSensors();
+void updateSensors();                    // read SHT40 + NTC into `climate` (call every 100 ms, before the logic below)
 void runDehumidificationLogic(unsigned long &cooldownStartTimeRef, unsigned long &bootTestStartTimeRef);
 bool checkSafetyShutdown();
 void updateThermalSecurityMonitor();

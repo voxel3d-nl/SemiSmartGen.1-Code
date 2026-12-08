@@ -13,8 +13,8 @@
 #include <Arduino.h>
 
 // ---- Target humidity (Target Humidity mode) --------------------------------
-#define SET_HUM_MIN        5
-#define SET_HUM_MAX        80
+#define SET_HUM_MIN        15
+#define SET_HUM_MAX        60
 #define SET_HUM_STEP       1
 
 // ---- Temperatures ----------------------------------------------------------

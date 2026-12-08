@@ -17,8 +17,60 @@
 
 #include <Arduino.h>
 #include <EEPROM.h>
-#include <Wire.h>
+#if !defined(__AVR__)
+  #include <Wire.h>   // the classic Nano uses i2c_lite.h instead (saves ~2.5 KB flash)
+#endif
 #include "user_config.h"
+#include "i2c_lite.h"
+
+// Classic Nano: Serial is the small transmit-only UartLite (see uart_lite.h, saves
+// ~1 KB of flash and ~160 bytes of RAM). All Serial.print(...) calls stay the same.
+#if defined(__AVR__)
+  #include "uart_lite.h"
+  #define Serial uartLite
+#endif
+
+// ============================================================================
+// Strings in flash
+// On the classic Nano (AVR) every plain "string literal" is copied into the
+// 2 KB of RAM at boot. Text that is only printed is therefore kept in flash:
+//   - F("text") for one-off Serial / display text
+//   - FLASH_STR for named constants, used through FSTR(name)
+// On 32-bit boards flash is directly readable, so these are no-ops there.
+// ============================================================================
+#if defined(__AVR__)
+  #include <avr/pgmspace.h>
+  #define FLASH_STR PROGMEM
+#else
+  #define FLASH_STR
+#endif
+#define FSTR(s) reinterpret_cast<const __FlashStringHelper*>(s)
+
+// Name of the board the firmware was compiled for ("Arduino Nano", "Arduino Nano R4", ...),
+// from the automatic board detection (board_detect.h) or the manual choice in user_config.h.
+// Usable anywhere text is printed: Serial.println(boardName());
+static inline const __FlashStringHelper* boardName() {
+  return F(BOARD_NAME);
+}
+
+// Copy a flash string into a RAM buffer (always 0-terminated, truncated if needed).
+static inline char* copyFlashStr(char* dst, const __FlashStringHelper* src, size_t size) {
+#if defined(__AVR__)
+  strncpy_P(dst, reinterpret_cast<const char*>(src), size - 1);
+#else
+  strncpy(dst, reinterpret_cast<const char*>(src), size - 1);
+#endif
+  dst[size - 1] = '\0';
+  return dst;
+}
+
+// LOG_INFO(statements): only compiled in when SERIAL_LOG_VERBOSE is 1 (see user_config.h).
+// Warnings, faults and safety messages are printed directly and always stay in.
+#if SERIAL_LOG_VERBOSE
+  #define LOG_INFO(...) do { __VA_ARGS__; } while (0)
+#else
+  #define LOG_INFO(...) do { } while (0)
+#endif
 
 #if BOARD_HAS_SERVO
   #if defined(ESP32)

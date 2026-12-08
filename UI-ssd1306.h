@@ -10,14 +10,18 @@
 //
 //   Main screens   IDLE / ON (follows the system state)
 //                  hold SELECT 3 s        -> start / stop drying
-//                  press + and - together -> settings menu
-//   Settings       list menu: + / - move, SELECT opens / confirms,
-//                  + and - together exits
+//                  hold - 2 s             -> settings menu
+//   Settings       list menu: + / - move, SELECT opens / confirms, "Back" exits
+//   Value editor   + / - change, SELECT saves; 3 s without input -> back to the
+//                  menu WITHOUT saving (same on the calibration confirm screen)
 //   Any menu       5 s without input      -> back to the main screen
 // ============================================================================
 
 #include <Arduino.h>
-#include <U8g2lib.h>
+#include "oled_lite.h"
+#if !OLED_LITE
+  #include <U8g2lib.h>    // not on the classic Nano: there OledLite draws (and U8g2 / Wire are not linked)
+#endif
 #include "config.h"
 #include "user_config.h"
 #include "control.h"
@@ -26,6 +30,8 @@
 
 // ---- UI behaviour ------------------------------------------------------------
 #define UI_MENU_TIMEOUT_MS        5000   // back to main screen after this long without input
+#define UI_EDIT_TIMEOUT_MS        3000   // editor / confirm screen: back to the menu after this long
+                                         // without input, WITHOUT saving (only SEL saves)
 #define UI_SENSOR_INFO_TIMEOUT    0      // 1 = Sensor Info page also times out after 5 s
 #define UI_HIDE_UNUSED_TARGET     1      // 1 = only show the target that belongs to the active mode
 #define UI_SPLASH_MS              1500
@@ -42,9 +48,10 @@
   #define UI_ROTATION U8G2_R0
 #endif
 
-#if USE_BOARD_NANO
-  // Classic Nano (2 KB RAM): 128-byte page buffer
-  static U8G2_SSD1306_128X64_NONAME_1_HW_I2C u8g2(UI_ROTATION, U8X8_PIN_NONE);
+#if OLED_LITE
+  // Classic Nano (2 KB RAM, 32 KB flash): OledLite (oled_lite.h), a small SSD1306
+  // driver with the same drawing API as U8g2 and a 128-byte page buffer.
+  static OledLite u8g2;
 #else
   // Nano R4 / ESP32: full 1 KB frame buffer
   static U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(UI_ROTATION, U8X8_PIN_NONE);
@@ -53,16 +60,28 @@
 #define W 128
 #define H 64
 
-// Fonts (all ship with U8g2). _tf variants include the degree sign (0xB0).
-#define F_SMALL   u8g2_font_5x7_tf
-#define F_MED     u8g2_font_6x10_tf
-#define F_HEAD    u8g2_font_helvB08_tf
-#define F_BIG     u8g2_font_logisoso18_tn   // digits . : only
+// Fonts: reduced copies of U8g2's 5x7, 6x10, helvB08 and helvB12 that only
+// contain the characters this UI uses (see ui_fonts.h / tools/make_ui_fonts.py).
+// Same look as the full fonts, ~6.4 KB less flash. When you add text with a new
+// character to a title, toast or the splash, add it there and regenerate.
+#include "ui_fonts.h"
+// Readability: all normal text uses the 6x10 font (the 5x7 font was too small to read
+// from a distance), the main values use the 24 px high logisoso24 digits.
+#define F_TEXT    ui_font_text              // 6x10: all normal text, values, units, hints
+#define F_HEAD    ui_font_head              // helvB08 bold: title bars
+#define F_SPLASH  ui_font_splash            // helvB12: "SemiSMART" on the splash screen
+#define F_UNIT    ui_font_splash            // helvB12 "%": big unit next to the climate values
+#define F_BIG     ui_font_big               // logisoso24: digits . : - only
+#define BIG_H     24                        // height of the F_BIG digits (px)
 
 static void displayBegin() {
+#if OLED_LITE
+  u8g2.begin(DISPLAY_ROTATE_180);
+#else
   u8g2.setBusClock(400000);   // full frame in ~25 ms instead of ~100 ms at 100 kHz
   u8g2.begin();
-  Serial.println(F("[DISPLAY] SSD1306 128x64 UI initialized."));
+#endif
+  LOG_INFO(Serial.println(F("[DISPLAY] SSD1306 128x64 UI initialized.")));
 }
 
 // ============================================================================
@@ -99,13 +118,17 @@ enum UiEvent : uint8_t {
 
 #define BTN_ACTIVE_LEVEL HIGH
 
+// Button timing uses 16-bit milliseconds (wraps every 65 s): every interval measured
+// here is a few seconds at most, and 16-bit maths is much smaller code on the Nano.
+typedef uint16_t ms16_t;
+
 namespace {
 
 struct Debounced {
   uint8_t pin;
   bool raw;
   bool stable;
-  unsigned long rawChangedAt;
+  ms16_t rawChangedAt;
   bool pressEdge;
   bool releaseEdge;
 };
@@ -115,8 +138,8 @@ enum PmState : uint8_t { PM_IDLE, PM_PENDING, PM_FIRED, PM_CONSUMED };
 struct PlusMinus {
   Debounced in;
   PmState state;
-  unsigned long pressedAt;
-  unsigned long nextRepeatAt;
+  ms16_t pressedAt;
+  ms16_t nextRepeatAt;
   UiEvent evPress;
   UiEvent evRepeat;
 };
@@ -125,11 +148,11 @@ PlusMinus s_plus  = { { BTN_UP,   false, false, 0, false, false }, PM_IDLE, 0, 0
 PlusMinus s_minus = { { BTN_DOWN, false, false, 0, false, false }, PM_IDLE, 0, 0, EV_MINUS, EV_MINUS_REPEAT };
 Debounced s_sel   = { BTN_ACTION, false, false, 0, false, false };
 
-unsigned long s_selPressedAt = 0;
+ms16_t s_selPressedAt = 0;
 bool s_selLongFired = false;
 bool s_minusLongFired = false;
 bool s_suppress = false;
-unsigned long s_lastActivity = 0;
+unsigned long s_lastActivity = 0;    // 32-bit: also used for the display sleep timeout (minutes)
 
 // Tiny event queue so simultaneous gestures are never dropped.
 UiEvent s_queue[4];
@@ -149,21 +172,29 @@ UiEvent pop() {
   return e;
 }
 
-void sample(Debounced &b, unsigned long now) {
+// true if the button pin reads HIGH
+#if defined(__AVR__)
+  // digitalRead() without its PWM check (button pins never run PWM): smaller on the Nano
+  bool pinHigh(uint8_t pin) { return *portInputRegister(digitalPinToPort(pin)) & digitalPinToBitMask(pin); }
+#else
+  bool pinHigh(uint8_t pin) { return digitalRead(pin) == HIGH; }
+#endif
+
+void sample(Debounced &b, ms16_t now) {
   b.pressEdge = b.releaseEdge = false;
-  bool r = (digitalRead(b.pin) == BTN_ACTIVE_LEVEL);
+  bool r = (pinHigh(b.pin) == (BTN_ACTIVE_LEVEL == HIGH));
   if (r != b.raw) {
     b.raw = r;
     b.rawChangedAt = now;
   }
-  if (b.stable != b.raw && (now - b.rawChangedAt) >= UI_DEBOUNCE_MS) {
+  if (b.stable != b.raw && (ms16_t)(now - b.rawChangedAt) >= UI_DEBOUNCE_MS) {
     b.stable = b.raw;
     if (b.stable) b.pressEdge = true;
     else b.releaseEdge = true;
   }
 }
 
-void handlePlusMinus(PlusMinus &p, unsigned long now) {
+void handlePlusMinus(PlusMinus &p, ms16_t now) {
   if (p.in.pressEdge) {
     p.state = PM_PENDING;
     p.pressedAt = now;
@@ -176,20 +207,21 @@ void handlePlusMinus(PlusMinus &p, unsigned long now) {
   }
   if (!p.in.stable) return;
 
-  if (p.state == PM_PENDING && (now - p.pressedAt) >= UI_COMBO_WINDOW_MS) {
+  ms16_t held = now - p.pressedAt;
+  if (p.state == PM_PENDING && held >= UI_COMBO_WINDOW_MS) {
     p.state = PM_FIRED;
     p.nextRepeatAt = p.pressedAt + UI_REPEAT_DELAY_MS;
     push(p.evPress);
-  } else if (p.state == PM_FIRED && (long)(now - p.nextRepeatAt) >= 0) {
-    bool fast = (now - p.pressedAt) >= UI_REPEAT_FAST_AFTER_MS;
-    p.nextRepeatAt = now + (fast ? UI_REPEAT_FAST_MS : UI_REPEAT_RATE_MS);
+  } else if (p.state == PM_FIRED && (int16_t)(now - p.nextRepeatAt) >= 0) {
+    p.nextRepeatAt = now + (held >= UI_REPEAT_FAST_AFTER_MS ? UI_REPEAT_FAST_MS : UI_REPEAT_RATE_MS);
     push(p.evRepeat);
   }
 }
 
 }  // namespace
 
-static UiEvent uiInputPoll(unsigned long now) {
+static UiEvent uiInputPoll(unsigned long nowMs) {
+  ms16_t now = (ms16_t)nowMs;
   sample(s_plus.in, now);
   sample(s_minus.in, now);
   sample(s_sel, now);
@@ -198,7 +230,7 @@ static UiEvent uiInputPoll(unsigned long now) {
   bool anyEdge = s_plus.in.pressEdge || s_plus.in.releaseEdge ||
                  s_minus.in.pressEdge || s_minus.in.releaseEdge ||
                  s_sel.pressEdge || s_sel.releaseEdge;
-  if (anyHeld || anyEdge) s_lastActivity = now;
+  if (anyHeld || anyEdge) s_lastActivity = nowMs;
 
   if (s_suppress) {
     // Keep internal state consistent but emit nothing until all released.
@@ -230,7 +262,7 @@ static UiEvent uiInputPoll(unsigned long now) {
   // ---- [-] held: long press (main screen: open the menu) -----------------
   if (s_minus.in.pressEdge) s_minusLongFired = false;
   if (s_minus.in.stable && s_minus.state != PM_CONSUMED && !s_minusLongFired &&
-      (now - s_minus.pressedAt) >= UI_MINUS_LONG_MS) {
+      (ms16_t)(now - s_minus.pressedAt) >= UI_MINUS_LONG_MS) {
     s_minusLongFired = true;
     push(EV_MINUS_LONG);
   }
@@ -240,7 +272,7 @@ static UiEvent uiInputPoll(unsigned long now) {
     s_selPressedAt = now;
     s_selLongFired = false;
   }
-  if (s_sel.stable && !s_selLongFired && (now - s_selPressedAt) >= UI_SELECT_LONG_MS) {
+  if (s_sel.stable && !s_selLongFired && (ms16_t)(now - s_selPressedAt) >= UI_SELECT_LONG_MS) {
     s_selLongFired = true;
     push(EV_SELECT_LONG);
   }
@@ -256,15 +288,16 @@ static bool uiInputAnyHeld() {
   return s_plus.in.stable || s_minus.in.stable || s_sel.stable;
 }
 
-static unsigned long uiInputSelectHeldMs(unsigned long now) {
+// How long SELECT has been held (0 if not held or already fired).
+static __attribute__((noinline)) ms16_t uiInputSelectHeldMs(unsigned long now) {
   if (s_suppress || !s_sel.stable || s_selLongFired) return 0;
-  return now - s_selPressedAt;
+  return (ms16_t)now - s_selPressedAt;
 }
 
 // How long [-] has been held (0 if not held, part of a combo, or already fired).
-static unsigned long uiInputMinusHeldMs(unsigned long now) {
+static ms16_t uiInputMinusHeldMs(unsigned long now) {
   if (s_suppress || !s_minus.in.stable || s_minus.state == PM_CONSUMED || s_minusLongFired) return 0;
-  return now - s_minus.pressedAt;
+  return (ms16_t)now - s_minus.pressedAt;
 }
 
 static unsigned long uiInputLastActivity() {
@@ -279,11 +312,21 @@ static void uiInputSuppressUntilRelease() {
 // ============================================================================
 // SHARED UI STATE AND SETTINGS HELPERS
 // ============================================================================
+// Called from many places: keep one copy (the compiler would otherwise paste the
+// body into every caller, which is bigger on the Nano).
+#define UI_NOINLINE __attribute__((noinline))
+
+#define DEG '\xb0'                        // degree sign inside UI strings
 static const char DEG_C[] = "\xb0" "C";
+static const char DEG_SIGN[] = "\xb0";         // just the degree sign: two big values side by side leave no room for "C"
+
+// Longest fixed text drawn in one piece (flash strings are copied into a
+// stack buffer of this size before U8g2 draws them).
+#define UI_TXT 32
 
 // Core-independent min/max (min/max are macros on some Arduino cores).
-static inline long imin(long a, long b) { return a < b ? a : b; }
-static inline long imax(long a, long b) { return a > b ? a : b; }
+static inline int imin(int a, int b) { return a < b ? a : b; }
+static inline int imax(int a, int b) { return a > b ? a : b; }
 
 // Every setting / action the menus can reach.
 enum MenuItem : uint8_t {
@@ -299,19 +342,19 @@ enum MenuItem : uint8_t {
   MI_COUNT
 };
 
-static unsigned long s_splashStart = 0;
+static ms16_t s_splashStart = 0;         // 16-bit: these timers only measure up to a few seconds
 static bool s_splashDone = false;
 static MenuItem s_editItem = MI_TARGET_HUM;
 static int s_editValue = 0;
 static bool s_calBox = false;        // confirm screen: false = heater loop, true = box loop
 
-static const char* s_toastText = nullptr;
-static unsigned long s_toastUntil = 0;
+static const __FlashStringHelper* s_toastText = nullptr;   // toast texts are always F("...")
+static ms16_t s_toastUntil = 0;
 
 static bool s_blanked = false;
 static bool s_dirty = true;
-static unsigned long s_lastDraw = 0;
-static unsigned long s_lastPoll = 0;
+static ms16_t s_lastDraw = 0;
+static ms16_t s_lastPoll = 0;
 static unsigned long s_bootTestStart = 0;
 static bool s_wasFault = false;
 
@@ -323,10 +366,78 @@ static bool systemOn() {
   return currentSystemState == SYSTEM_ON;
 }
 
-static void toast(const char* text, unsigned long now) {
+static UI_NOINLINE void toast(const __FlashStringHelper* text, unsigned long now) {
   s_toastText = text;
-  s_toastUntil = now + UI_TOAST_MS;
+  s_toastUntil = (ms16_t)now + UI_TOAST_MS;
   s_dirty = true;
+}
+
+// ============================================================================
+// Small text builders
+// snprintf() costs ~1.5 KB of flash on the Nano and its %f prints "?" there,
+// so values are assembled with these helpers instead. Each one appends to the
+// buffer at p, keeps it 0-terminated and returns the new end, so calls chain:
+//   p = putUInt(buf, minutes / 60); p = putChar(p, ':'); p = putUInt(p, minutes % 60, 2);
+// ============================================================================
+static UI_NOINLINE char* putChar(char* p, char c) {
+  *p++ = c;
+  *p = '\0';
+  return p;
+}
+
+static char* putStr(char* p, const char* s) {
+  while (*s) *p++ = *s++;
+  *p = '\0';
+  return p;
+}
+
+static char* putStr(char* p, const __FlashStringHelper* s) {
+  // strcpy, not strncpy: strncpy pads the whole length with zeros (buffer overrun)
+#if defined(__AVR__)
+  strcpy_P(p, reinterpret_cast<const char*>(s));
+#else
+  strcpy(p, reinterpret_cast<const char*>(s));
+#endif
+  return p + strlen(p);
+}
+
+// Unsigned number, at least minDigits long, padded on the left with `pad`
+// ('0' for "05", ' ' for a right-aligned "  5"). 16-bit: every number on this
+// screen is below 65536, and 16-bit division is much smaller code on the Nano.
+static char* putUInt(char* p, uint16_t v, uint8_t minDigits = 1, char pad = '0') {
+  char tmp[6];
+  uint8_t n = 0;
+  do { tmp[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+  while (n < minDigits) tmp[n++] = pad;
+  while (n) *p++ = tmp[--n];
+  *p = '\0';
+  return p;
+}
+
+static char* putInt(char* p, int v) {
+  if (v < 0) { *p++ = '-'; v = -v; }
+  return putUInt(p, (uint16_t)v);
+}
+
+// "a:bb", e.g. hours:minutes or minutes:seconds
+static UI_NOINLINE char* putTime(char* p, uint16_t a, uint8_t b) {
+  p = putUInt(p, a);
+  p = putChar(p, ':');
+  return putUInt(p, b, 2);
+}
+
+// Fixed point with one decimal, rounded: 23.46 -> "23.5"
+static char* putFixed1(char* p, float v) {
+  int t = (int)lroundf(v * 10.0f);                 // tenths (|v| < 3000 here)
+  if (t < 0) { *p++ = '-'; t = -t; }
+  p = putUInt(p, (uint16_t)t / 10);
+  p = putChar(p, '.');
+  return putUInt(p, (uint16_t)t % 10);
+}
+
+// Temperature with one decimal, or "--.-" when there is no valid reading
+static UI_NOINLINE char* putTemp(char* p, float v, bool ok) {
+  return ok ? putFixed1(p, v) : putStr(p, F("--.-"));
 }
 
 // Only the target that belongs to the active mode is shown (UI_HIDE_UNUSED_TARGET).
@@ -340,24 +451,29 @@ static bool itemVisible(MenuItem it) {
   return true;
 }
 
-static const char* itemLabel(MenuItem it) {
+static __attribute__((noinline)) const __FlashStringHelper* itemLabel(MenuItem it) {
   switch (it) {
-    case MI_MODE:        return "Drying mode";
-    case MI_TARGET_HUM:  return "Target hum.";
-    case MI_TARGET_TEMP: return "Target temp.";
-    case MI_MAX_TEMP:    return "Max. temp.";
-    case MI_TIMER:       return "Timer";
-    case MI_CAL_HEATER:  return "Autocal. heater";
-    case MI_CAL_BOX:     return "Autocal. box";
-    case MI_SENSORS:     return "Sensor info";
-    case MI_BACK:        return "Back";
-    default:             return "";
+    case MI_MODE:        return F("Mode");
+    case MI_TARGET_HUM:  return F("Target hum.");
+    case MI_TARGET_TEMP: return F("Target temp.");
+    case MI_MAX_TEMP:    return F("Max. temp.");
+    case MI_TIMER:       return F("Timer");
+    case MI_CAL_HEATER:  return F("Autocal. heater");
+    case MI_CAL_BOX:     return F("Autocal. box");
+    case MI_SENSORS:     return F("Sensor info");
+    case MI_BACK:        return F("Back");
+    default:             return F("");
   }
 }
 
-static void formatTimer(char* buf, size_t len, uint16_t minutes) {
-  if (minutes == SET_TIMER_INDEFINITE) snprintf(buf, len, "Indefinite");
-  else snprintf(buf, len, "%u:%02u h", minutes / 60, minutes % 60);
+static __attribute__((noinline)) const __FlashStringHelper* modeName() {
+  return currentDryMode == DRY_MODE_TARGET_HUM ? F("Hum-mode") : F("Temp-mode");
+}
+
+// "Indefinite" or "h:mm h"
+static void formatTimer(char* buf, uint16_t minutes) {
+  if (minutes == SET_TIMER_INDEFINITE) { putStr(buf, F("Indefinite")); return; }
+  putStr(putTime(buf, minutes / 60, minutes % 60), F(" h"));
 }
 
 static int currentItemValue(MenuItem it) {
@@ -370,19 +486,21 @@ static int currentItemValue(MenuItem it) {
   }
 }
 
-// Value text for a menu row.
-static void itemValueText(MenuItem it, char* buf, size_t len) {
+// Value text for a menu row (buf: at least 16 chars).
+static void itemValueText(MenuItem it, char* buf) {
   int value = currentItemValue(it);
+  char* p;
+  buf[0] = '\0';
   switch (it) {
-    case MI_MODE:        snprintf(buf, len, "%s", currentDryMode == DRY_MODE_TARGET_HUM ? "Hum-mode" : "Temp-mode"); break;
-    case MI_TARGET_HUM:  snprintf(buf, len, "%d %%", value); break;
+    case MI_MODE:        putStr(buf, modeName()); break;
+    case MI_TARGET_HUM:  p = putInt(buf, value); putStr(p, F(" %")); break;
     case MI_TARGET_TEMP:
-    case MI_MAX_TEMP:    snprintf(buf, len, "%d %s", value, DEG_C); break;
-    case MI_TIMER:       formatTimer(buf, len, (uint16_t)value); break;
-    case MI_SENSORS:     snprintf(buf, len, ">"); break;
-    case MI_CAL_HEATER:  snprintf(buf, len, "%s", heaterOutletCalibrated() ? "done" : "default"); break;
-    case MI_CAL_BOX:     snprintf(buf, len, "%s", heaterBoxCalibrated() ? "done" : "default"); break;
-    default:             buf[0] = '\0'; break;
+    case MI_MAX_TEMP:    p = putInt(buf, value); p = putChar(p, ' '); putStr(p, DEG_C); break;
+    case MI_TIMER:       formatTimer(buf, (uint16_t)value); break;
+    case MI_SENSORS:     putChar(buf, '>'); break;
+    case MI_CAL_HEATER:  putStr(buf, heaterOutletCalibrated() ? F("done") : F("no")); break;
+    case MI_CAL_BOX:     putStr(buf, heaterBoxCalibrated() ? F("done") : F("no")); break;
+    default:             break;
   }
 }
 
@@ -417,27 +535,26 @@ static void editStep(bool up) {
   editRange(s_editItem, lo, hi, step);
   if (up) {
     if (s_editItem == MI_TIMER && s_editValue == SET_TIMER_INDEFINITE) s_editValue = SET_TIMER_STEP_MIN;
-    else s_editValue = (int)imin(hi, s_editValue + step);
+    else s_editValue = imin(hi, s_editValue + step);
   } else {
     if (s_editItem == MI_TIMER && s_editValue <= SET_TIMER_STEP_MIN) s_editValue = lo;   // 0:30 -> indefinite (hum mode)
-    else s_editValue = (int)imax(lo, s_editValue - step);
+    else s_editValue = imax(lo, s_editValue - step);
   }
 }
 
 // SELECT in an editor: apply and save.
 static void editCommit(unsigned long now) {
-  switch (s_editItem) {
-    case MI_TARGET_HUM:  targetHumidity = (float)s_editValue; break;
-    case MI_TARGET_TEMP: targetTemp = (float)s_editValue; break;
-    case MI_MAX_TEMP:    maxDryTemp = (float)s_editValue; break;
-    case MI_TIMER:
-      settingsSetTimerMinutes((uint16_t)s_editValue);
-      if (systemOn()) restartDryTimer();   // new timer counts from now
-      break;
-    default: break;
+  if (s_editItem == MI_TIMER) {
+    settingsSetTimerMinutes((uint16_t)s_editValue);
+    if (systemOn()) restartDryTimer();     // new timer counts from now
+  } else {
+    // the edited setting: target humidity, target temperature or max. temperature
+    float* setting = (s_editItem == MI_TARGET_HUM)  ? &targetHumidity :
+                     (s_editItem == MI_TARGET_TEMP) ? &targetTemp : &maxDryTemp;
+    *setting = (float)s_editValue;
   }
   settingsSave();
-  toast("Saved", now);
+  toast(F("Saved"), now);
 }
 
 // Hold [-] 2 s on the main screen: open the settings menu. The press is swallowed
@@ -449,32 +566,27 @@ static void mainLongPress(unsigned long now) {
   if (systemOn()) {
     stopDrying();
   } else if (isBootTestActive()) {
-    toast("Self-test", now);
+    toast(F("Self-test"), now);
   } else if (!startDrying()) {
-    toast("Fault!", now);
+    toast(F("Fault!"), now);
   }
   s_dirty = true;
 }
 
-static void readClimate(float &t, float &h, bool &ok) {
-  sensors_event_t hum, temp;
-  ok = sht4ReadValid(&hum, &temp) && !isnan(temp.temperature) && !isnan(hum.relative_humidity);
-  t = ok ? temp.temperature : 0.0f;
-  h = ok ? hum.relative_humidity : 0.0f;
-}
 
-static uint8_t pct(uint8_t duty) {
+static UI_NOINLINE uint8_t pct(uint8_t duty) {
   return (uint8_t)(((uint16_t)duty * 100U + 127U) / 255U);
 }
 
-static const char* faultText() {
-  if (sensorErrorFlags & ERR_SHT4X_COMM)      return "SHT40 sensor not responding";
-  if (sensorErrorFlags & ERR_SHT4X_RANGE)     return "SHT40 reading out of range";
-  if (sensorErrorFlags & ERR_NTC_DISCONNECT)  return "NTC open circuit";
-  if (sensorErrorFlags & ERR_NTC_SHORT)       return "NTC shorted";
-  if (sensorErrorFlags & ERR_TEMP_RATE_LIMIT) return "Sudden temperature jump";
-  if (sensorErrorFlags & ERR_THERMAL_RUNAWAY) return "Heater not heating up";
-  return "Over temperature";
+static const __FlashStringHelper* faultText() {
+  // '\n' = line break (21 characters fit on a line of the 6x10 font)
+  if (sensorErrorFlags & ERR_SHT4X_COMM)      return F("SHT40 sensor not\nresponding");
+  if (sensorErrorFlags & ERR_SHT4X_RANGE)     return F("SHT40 reading out\nof range");
+  if (sensorErrorFlags & ERR_NTC_DISCONNECT)  return F("NTC open circuit");
+  if (sensorErrorFlags & ERR_NTC_SHORT)       return F("NTC shorted");
+  if (sensorErrorFlags & ERR_TEMP_RATE_LIMIT) return F("Sudden temperature\njump");
+  if (sensorErrorFlags & ERR_THERMAL_RUNAWAY) return F("Heater not heating up");
+  return F("Over temperature");
 }
 
 // ============================================================================
@@ -500,36 +612,76 @@ static uint8_t visibleItems(MenuItem* out) {
 // ============================================================================
 #define HEADER_H    11
 #define MENU_TOP    12
-#define MENU_ROW_H  10
-#define MENU_ROWS   ((H - MENU_TOP) / MENU_ROW_H)   // 5 rows
+#define MENU_ROW_H  13                              // 6x10 text with some air around it
+#define MENU_ROWS   ((H - MENU_TOP) / MENU_ROW_H)   // 4 rows
+#define BOTTOM_Y    61                              // baseline of the bottom text line
+#define BOTTOM_TOP  51                              // divider above the bottom line
 
 // ============================================================================
 // Drawing primitives
 // ============================================================================
+
+// Thin wrappers so flash (F("...")) and RAM strings can be drawn the same way.
+static int  textWidth(const char* s)               { return u8g2.getStrWidth(s); }
+static void drawText(int x, int y, const char* s)  { u8g2.drawStr(x, y, s); }
+static void drawText(int x, int y, const __FlashStringHelper* s) {
+  char b[UI_TXT];
+  drawText(x, y, copyFlashStr(b, s, sizeof(b)));
+}
+
 static void drawCentered(const char* s, int y) {
-  u8g2.drawStr((W - u8g2.getStrWidth(s)) / 2, y, s);
+  drawText((W - textWidth(s)) / 2, y, s);
+}
+static void drawCentered(const __FlashStringHelper* s, int y) {
+  char b[UI_TXT];
+  drawCentered(copyFlashStr(b, s, sizeof(b)), y);
 }
 
 static void drawCenteredIn(const char* s, int x0, int w, int y) {
-  u8g2.drawStr(x0 + (w - u8g2.getStrWidth(s)) / 2, y, s);
+  drawText(x0 + (w - textWidth(s)) / 2, y, s);
+}
+static void drawCenteredIn(const __FlashStringHelper* s, int x0, int w, int y) {
+  char b[UI_TXT];
+  drawCenteredIn(copyFlashStr(b, s, sizeof(b)), x0, w, y);
 }
 
 static void drawRight(const char* s, int xRight, int y) {
-  u8g2.drawStr(xRight - u8g2.getStrWidth(s), y, s);
+  drawText(xRight - textWidth(s), y, s);
+}
+static void drawRight(const __FlashStringHelper* s, int xRight, int y) {
+  char b[UI_TXT];
+  drawRight(copyFlashStr(b, s, sizeof(b)), xRight, y);
+}
+
+// Filled box with rounded corners, pixel-identical to U8g2 drawRBox for the two
+// radii used here (r = 2: corner pixel cut off; r = 3: 2 + 1 pixels cut off).
+// Drawn with lines so the U8g2 circle code is not needed (~1 KB of flash).
+static void drawRoundBox(int x, int y, int w, int h, uint8_t r) {
+  uint8_t cut = r - 1;                         // rows with a rounded corner, top and bottom
+  u8g2.drawBox(x, y + cut, w, h - 2 * cut);
+  for (uint8_t i = 0; i < cut; i++) {
+    uint8_t in = cut - i;                      // inset of this row
+    u8g2.drawHLine(x + in, y + i, w - 2 * in);
+    u8g2.drawHLine(x + in, y + h - 1 - i, w - 2 * in);
+  }
 }
 
 // Inverted title bar: title on the left, optional small text on the right.
-static void drawHeader(const char* title, const char* right = nullptr) {
+static void drawHeader(const __FlashStringHelper* title, const char* right = nullptr) {
   u8g2.setDrawColor(1);
   u8g2.drawBox(0, 0, W, HEADER_H);
   u8g2.setDrawColor(0);
   u8g2.setFont(F_HEAD);
-  u8g2.drawStr(3, 9, title);
+  drawText(3, 9, title);
   if (right) {
-    u8g2.setFont(F_SMALL);
-    drawRight(right, W - 3, 8);
+    u8g2.setFont(F_TEXT);
+    drawRight(right, W - 3, 9);
   }
   u8g2.setDrawColor(1);
+}
+static void drawHeader(const __FlashStringHelper* title, const __FlashStringHelper* right) {
+  char b[UI_TXT];
+  drawHeader(title, copyFlashStr(b, right, sizeof(b)));
 }
 
 static void drawBar(int x, int y, int w, int h, uint8_t percent) {
@@ -538,242 +690,245 @@ static void drawBar(int x, int y, int w, int h, uint8_t percent) {
   if (fill > 0) u8g2.drawBox(x + 1, y + 1, fill, h - 2);
 }
 
-// Big number with a small unit to its right, centred as a group in [x0, x0+w).
+// Big number with its unit top-right of it, centred as a group in [x0, x0+w).
+// y = baseline of the number. Leaves F_TEXT selected.
 static void drawBigValue(const char* num, const char* unit, int x0, int w, int y) {
   u8g2.setFont(F_BIG);
   int wn = u8g2.getStrWidth(num);
-  u8g2.setFont(F_SMALL);
-  int wu = u8g2.getStrWidth(unit);
+  u8g2.setFont(F_TEXT);
+  int wu = textWidth(unit);
   int x = x0 + (w - (wn + 2 + wu)) / 2;
   u8g2.setFont(F_BIG);
   u8g2.drawStr(x, y, num);
-  u8g2.setFont(F_SMALL);
-  u8g2.drawStr(x + wn + 2, y - 11, unit);
+  u8g2.setFont(F_TEXT);
+  drawText(x + wn + 2, y - BIG_H + 7, unit);     // unit top aligned with the digits
 }
 
-// "8" lying down, for the indefinite timer.
+// "8" lying down (11 x 5 px), for the indefinite timer: two rings of radius 2,
+// pixel-identical to two U8g2 drawCircle(r = 2). Column patterns, top row = bit 0:
+// ring edge 01110, ring top/bottom 10001 (3 columns), ring edge 01110, gap.
 static void drawInfinity(int cx, int cy, uint8_t color) {
   u8g2.setDrawColor(color);
-  u8g2.drawCircle(cx - 3, cy, 2);
-  u8g2.drawCircle(cx + 3, cy, 2);
+  for (int8_t i = -5; i <= 5; i++) {
+    uint8_t a = (i < 0) ? -i : i;                        // distance from the centre column
+    uint8_t bits = (a == 0) ? 0 : (a == 1 || a == 5) ? 0x0E : 0x11;
+    for (uint8_t r = 0; r < 5; r++) {
+      if (bits & (1 << r)) u8g2.drawPixel(cx + i, cy - 2 + r);
+    }
+  }
   u8g2.setDrawColor(1);
 }
 
-static void drawUpArrow(int cx, int y)   { u8g2.drawTriangle(cx - 5, y + 5, cx + 5, y + 5, cx, y); }
-static void drawDownArrow(int cx, int y) { u8g2.drawTriangle(cx - 5, y, cx + 5, y, cx, y + 5); }
-
-// Word-wrap text into the screen width (centred lines), starting at baseline y.
-// Returns the baseline after the last line.
-static int drawWrapped(const char* text, int y, int lineH) {
-  char line[32] = "";
-  char cand[32];
-  const char* p = text;
-  while (*p) {
-    while (*p == ' ') p++;
-    if (!*p) break;
-    const char* w = p;
-    while (*p && *p != ' ') p++;
-    int wl = (int)imin((long)(p - w), 24);
-    if (line[0]) snprintf(cand, sizeof(cand), "%s %.*s", line, wl, w);
-    else         snprintf(cand, sizeof(cand), "%.*s", wl, w);
-    if (line[0] && u8g2.getStrWidth(cand) > W) {
-      drawCentered(line, y);
-      y += lineH;
-      snprintf(line, sizeof(line), "%.*s", wl, w);
-    } else {
-      strcpy(line, cand);
-    }
-  }
-  if (line[0]) { drawCentered(line, y); y += lineH; }
-  return y;
+// Filled arrows drawn line by line, pixel-identical to the U8g2 triangles they
+// replace (U8g2 drawTriangle costs ~1 KB of flash).
+// Up: rows 2/4/6/8 px wide below the tip row y. Down: rows 10/8/6/4/2 px wide from y.
+static void drawUpArrow(int cx, int y) {
+  for (uint8_t i = 1; i <= 4; i++) u8g2.drawHLine(cx - i, y + i, 2 * i);
+}
+static void drawDownArrow(int cx, int y) {
+  for (uint8_t i = 0; i <= 4; i++) u8g2.drawHLine(cx - 5 + i, y + i, 10 - 2 * i);
+}
+// Small right-pointing pointer for the selected menu row: rows 2/3/4/3/2 px wide.
+static void drawPointer(int x, int y) {
+  for (uint8_t i = 0; i <= 4; i++) u8g2.drawHLine(x, y + 1 + i, 2 + (i < 2 ? i : 4 - i));
 }
 
+// Multi-line text: lines separated by '\n', baselines lineH apart starting at y.
+// x < 0: each line centred on the screen, else left-aligned at x.
+// Returns the baseline after the last line.
+static int drawLines(const __FlashStringHelper* text, int x, int y, int lineH) {
+  char buf[64];
+  copyFlashStr(buf, text, sizeof(buf));
+  char* line = buf;
+  for (;;) {
+    char* nl = strchr(line, '\n');
+    if (nl) *nl = '\0';
+    if (x < 0) drawCentered(line, y); else drawText(x, y, line);
+    y += lineH;
+    if (!nl) return y;
+    line = nl + 1;
+  }
+}
 
 // Hold-to-start/stop progress (replaces the bottom area from yTop down).
-static void drawHoldProgress(const char* label, unsigned long heldMs, int yTop, unsigned long fullMs = UI_SELECT_LONG_MS) {
+static void drawHoldProgress(const __FlashStringHelper* label, ms16_t heldMs, int yTop, ms16_t fullMs = UI_SELECT_LONG_MS) {
   u8g2.setDrawColor(0);
   u8g2.drawBox(0, yTop, W, H - yTop);
   u8g2.setDrawColor(1);
   u8g2.drawHLine(0, yTop, W);
-  u8g2.setFont(F_MED);
-  u8g2.drawStr(2, H - 2, label);
-  uint8_t p = (uint8_t)imin(100L, (long)(heldMs * 100UL / fullMs));
+  u8g2.setFont(F_TEXT);
+  drawText(2, H - 2, label);
+  uint8_t p = (uint8_t)imin(100, (int)((uint32_t)heldMs * 100UL / fullMs));
   drawBar(36, H - 9, W - 38, 7, p);
+}
+
+// Shared bottom area of IDLE / ON / CALIBRATING: shows the "hold [-]" (menu) or
+// "hold SELECT" progress bar while a button is held. Returns true if it drew one.
+static bool drawHoldBars(unsigned long now, const __FlashStringHelper* selLabel, int yTop) {
+  ms16_t menuHeld = uiInputMinusHeldMs(now);
+  if (menuHeld > MENU_HOLD_SHOW_MS) { drawHoldProgress(F("MENU"), menuHeld, yTop, UI_MINUS_LONG_MS); return true; }
+  ms16_t held = uiInputSelectHeldMs(now);
+  if (held > 150) { drawHoldProgress(selLabel, held, yTop); return true; }
+  return false;
 }
 
 // ============================================================================
 // Screens
+// Layout for readability: few items per screen, 6x10 text, 24 px main values.
 // ============================================================================
 static void drawSplash() {
   u8g2.drawFrame(0, 0, W, H);
-  u8g2.setFont(F_SMALL);
-  drawCentered("VOXEL3D", 13);
-  u8g2.setFont(u8g2_font_helvB12_tf);
-  drawCentered("SemiSMART", 33);
-  u8g2.drawHLine(20, 38, W - 40);
-  u8g2.setFont(F_SMALL);
-  drawCentered("Filament dryer", 49);
-  drawCentered("v" FIRMWARE_VERSION, 59);
+  u8g2.setFont(F_TEXT);
+  drawCentered(F("VOXEL3D"), 14);
+  u8g2.setFont(F_SPLASH);
+  drawCentered(F("SemiSMART"), 34);
+  u8g2.drawHLine(20, 39, W - 40);
+  u8g2.setFont(F_TEXT);
+  drawCentered(F("Filament dryer"), 50);
+  drawCentered(F("v" FIRMWARE_VERSION), 60);
+}
+
+// Bottom line with a divider above it (hints, status)
+static void drawBottomLine(const __FlashStringHelper* text) {
+  u8g2.drawHLine(0, BOTTOM_TOP, W);
+  u8g2.setFont(F_TEXT);
+  drawCentered(text, BOTTOM_Y);
 }
 
 static void drawSelfTest() {
-  drawHeader("SELF-TEST");
-  u8g2.setFont(F_SMALL);
-  drawCentered("Fan + heater check", 21);
+  drawHeader(F("SELF-TEST"));
+  u8g2.setFont(F_TEXT);
+  drawCentered(F("Fan + heater check"), 22);
   char buf[8];
-  snprintf(buf, sizeof(buf), "%lu", getBootTestRemainingSeconds(s_bootTestStart));
-  drawBigValue(buf, "s", 0, W, 49);
-  u8g2.setFont(F_SMALL);
-  drawCentered("Please wait", 61);
+  putUInt(buf, getBootTestRemainingSeconds(s_bootTestStart));
+  drawBigValue(buf, "s", 0, W, 48);
+  drawBottomLine(F("Please wait"));
 }
 
 static void drawFault() {
-  drawHeader("FAULT", getThermalSecurityStateString());
-  u8g2.setFont(F_SMALL);
-  int y = drawWrapped(faultText(), 21, 9);
-  u8g2.drawHLine(0, y - 6, W);
-  drawCentered("Heater OFF  -  Fan 100%", y + 4);
-  drawCentered("Auto-resets when safe", 61);
+  drawHeader(F("FAULT"), getThermalSecurityStateString());
+  u8g2.setFont(F_TEXT);
+  int y = drawLines(faultText(), -1, 23, 10);      // 1 or 2 lines
+  drawCentered(F("Heater off, fan 100%"), y + 1);
+  drawBottomLine(F("Auto-reset when safe"));
 }
 
-// Two-column climate readout used by IDLE and ON.
-static void drawClimateColumns(const char* tempTarget, const char* humTarget, int yLabel, int yValue) {
-  float t, h; bool ok;
-  readClimate(t, h, ok);
-  char buf[12];
-  const int half = W / 2;
+// The two main values side by side (box temperature | humidity), big, with a
+// divider; y = baseline of the numbers.
+// Big number with a big unit, centred as a group in [x0, x0+w); y = baseline.
+// deg = true: a degree ring (7 x 7 px, 2 px thick, drawn with boxes),
+// else a "%" in the 12 px bold font. Easier to read from a distance than 6x10.
+static void drawClimateValue(const char* num, bool deg, int x0, int w, int y) {
+  u8g2.setFont(F_BIG);
+  int wn = u8g2.getStrWidth(num);
+  u8g2.setFont(F_UNIT);
+  int wu = deg ? 7 : u8g2.getStrWidth("%");
+  int x = x0 + (w - (wn + 2 + wu)) / 2;
+  u8g2.setFont(F_BIG);
+  u8g2.drawStr(x, y, num);
+  x += wn + 2;
+  int top = y - BIG_H;                             // unit top aligned with the digits
+  if (deg) {
+    u8g2.drawFrame(x + 1, top, 5, 7);              // three frames = a round-ish ring
+    u8g2.drawFrame(x, top + 1, 7, 5);
+    u8g2.drawFrame(x + 1, top + 1, 5, 5);
+  } else {
+    u8g2.setFont(F_UNIT);
+    u8g2.drawStr(x, top + 12, "%");
+  }
+}
 
-  u8g2.setFont(F_SMALL);
-  u8g2.drawStr(2, yLabel, "TEMP");
-  if (tempTarget) drawRight(tempTarget, half - 3, yLabel);
-  u8g2.drawStr(half + 3, yLabel, "HUM");
-  if (humTarget) drawRight(humTarget, W - 2, yLabel);
-  u8g2.drawVLine(half, yLabel - 7, yValue - yLabel + 9);
-
-  if (ok) snprintf(buf, sizeof(buf), "%.1f", t); else snprintf(buf, sizeof(buf), "--.-");
-  drawBigValue(buf, DEG_C, 0, half, yValue);
-  if (ok) snprintf(buf, sizeof(buf), "%.0f", h); else snprintf(buf, sizeof(buf), "--");
-  drawBigValue(buf, "%", half, half, yValue);
+static void drawClimate(int y) {
+  char buf[8];
+  bool ok = climate.shtOk;
+  u8g2.drawVLine(W / 2, y - BIG_H, BIG_H + 2);
+  putTemp(buf, climate.boxTemp, ok);
+  drawClimateValue(buf, true, 0, W / 2 - 3, y);                // 3 px clear of the divider
+  if (ok) putInt(buf, lroundf(climate.boxHum)); else putStr(buf, F("--"));
+  drawClimateValue(buf, false, W / 2 + 3, W / 2 - 3, y);
 }
 
 static void drawIdle(unsigned long now) {
+  drawHeader(F("IDLE"));
+  drawClimate(41);
+  if (drawHoldBars(now, F("START"), BOTTOM_TOP)) return;
+  // Bottom line: the result of the last run ("Cycle done", "Heater cal. done", ...)
+  // if there is one, else the button hint. (Too long for the title bar in 6x10.)
   const char* note = tuneResultText();
-  if (!note[0]) note = dryCycleFinished ? "Cycle done" : nullptr;
-  drawHeader("IDLE", note);
-  drawClimateColumns(nullptr, nullptr, 21, 44);
-
-  unsigned long held = uiInputSelectHeldMs(now);
-  unsigned long menuHeld = uiInputMinusHeldMs(now);
-  if (menuHeld > MENU_HOLD_SHOW_MS) {
-    drawHoldProgress("MENU", menuHeld, 51, UI_MINUS_LONG_MS);
-  } else if (held > 150) {
-    drawHoldProgress("START", held, 51);
+  if (note[0]) {
+    u8g2.drawHLine(0, BOTTOM_TOP, W);
+    u8g2.setFont(F_TEXT);
+    drawCentered(note, BOTTOM_Y);
   } else {
-    u8g2.drawHLine(0, 51, W);
-    u8g2.setFont(F_SMALL);
-    drawCentered("SEL 3s: start  - 2s: menu", 61);
+    drawBottomLine(dryCycleFinished ? F("Cycle done") : F("SEL=start  -=menu"));
   }
 }
 
 static void drawOn(unsigned long now) {
-  // Header: state, mode, remaining time
-  u8g2.drawBox(0, 0, W, HEADER_H);
-  u8g2.setDrawColor(0);
-  u8g2.setFont(F_HEAD);
-  u8g2.drawStr(3, 9, "ON");
-  u8g2.setFont(F_SMALL);
-  u8g2.drawStr(22, 8, currentDryMode == DRY_MODE_TARGET_HUM ? "Hum-mode" : "Temp-mode");
-  char buf[16];
+  // Header: ON + remaining time (h:mm:ss, or infinity when indefinite)
+  char buf[22];
   long rem = getDryRemainingSeconds();
-  if (rem < 0) {
-    drawInfinity(W - 10, 5, 0);
-  } else {
-    snprintf(buf, sizeof(buf), "%ld:%02ld:%02ld", rem / 3600L, (rem / 60L) % 60L, rem % 60L);
-    drawRight(buf, W - 3, 8);
-  }
-  u8g2.setDrawColor(1);
+  if (rem >= 0) putUInt(putChar(putTime(buf, rem / 3600L, (rem / 60L) % 60L), ':'), (uint16_t)(rem % 60L), 2);
+  drawHeader(F("ON"), rem >= 0 ? buf : nullptr);
+  if (rem < 0) drawInfinity(W - 10, 5, 0);
 
-  // Current vs target
-  char tT[12], hT[8];
+  drawClimate(37);
+
+  // What it is drying to: "Target 50°C" or "Dry to 20% at 55°C"
+  char* p;
   if (currentDryMode == DRY_MODE_TARGET_TEMP) {
-    snprintf(tT, sizeof(tT), ">%d\xb0", (int)lroundf(fminf(targetTemp, maxDryTemp)));
-    drawClimateColumns(tT, nullptr, 19, 40);
+    p = putStr(buf, F("Target "));
+    p = putInt(p, lroundf(fminf(targetTemp, maxDryTemp)));
   } else {
-    snprintf(tT, sizeof(tT), "max%d\xb0", (int)lroundf(maxDryTemp));
-    snprintf(hT, sizeof(hT), "<%d%%", (int)lroundf(targetHumidity));
-    drawClimateColumns(tT, hT, 19, 40);
+    p = putStr(buf, F("Dry to "));
+    p = putInt(p, lroundf(targetHumidity));
+    p = putStr(p, F("% at "));
+    p = putInt(p, lroundf(maxDryTemp));
   }
+  putStr(p, DEG_C);
+  u8g2.setFont(F_TEXT);
+  drawCentered(buf, 48);
 
-  unsigned long held = uiInputSelectHeldMs(now);
-  unsigned long menuHeld = uiInputMinusHeldMs(now);
-  if (menuHeld > MENU_HOLD_SHOW_MS) {
-    drawHoldProgress("MENU", menuHeld, 42, UI_MINUS_LONG_MS);
-    return;
-  }
-  if (held > 150) {
-    drawHoldProgress("STOP", held, 42);
-    return;
-  }
+  if (drawHoldBars(now, F("STOP"), BOTTOM_TOP)) return;
 
-  // Fan / heater PWM + outlet air temperature
-  u8g2.drawHLine(0, 42, W);
-  uint8_t fp = pct(fanPwmOut), hp = pct(heaterPwmOut);
-  const int barX = 25, barW = 52, pctR = 99;
-  u8g2.setFont(F_SMALL);
-  u8g2.drawStr(2, 52, "FAN");
-  drawBar(barX, 46, barW, 6, fp);
-  snprintf(buf, sizeof(buf), "%u%%", fp);
-  drawRight(buf, pctR, 52);
-  if (heaterOutletLimiting() || heaterOutletCutActive()) {
-    // Outlet air at its limit: heater held back
-    u8g2.drawBox(0, 55, 22, 9);
-    u8g2.setDrawColor(0);
-    u8g2.drawStr(3, 62, "LIM");
-    u8g2.setDrawColor(1);
-  } else {
-    u8g2.drawStr(2, 62, "HEAT");
-  }
-  drawBar(barX, 56, barW, 6, hp);
-  snprintf(buf, sizeof(buf), "%u%%", hp);
-  drawRight(buf, pctR, 62);
-
-  // Outlet air (NTC)
-  u8g2.drawVLine(102, 44, 20);
-  drawCenteredIn("AIR", 103, W - 103, 52);
-  float ntc = readNTC();
-  if (ntc > -100) snprintf(buf, sizeof(buf), "%d\xb0", (int)lroundf(ntc)); else snprintf(buf, sizeof(buf), "--");
-  drawCenteredIn(buf, 103, W - 103, 62);
+  // "Heat 47%  Fan 71%" ("LIM" instead of "Heat" while the outlet air limit holds the heater back)
+  bool lim = heaterOutletLimiting() || heaterOutletCutActive();
+  p = putStr(buf, lim ? F("LIM ") : F("Heat "));
+  p = putChar(putUInt(p, pct(heaterPwmOut)), '%');
+  p = putStr(p, F("  Fan "));
+  putChar(putUInt(p, pct(fanPwmOut)), '%');
+  u8g2.drawHLine(0, BOTTOM_TOP, W);
+  drawCentered(buf, BOTTOM_Y);
 }
 
 static void drawMenu() {
-  drawHeader("SETTINGS");
+  drawHeader(F("SETTINGS"));
   MenuItem items[MI_COUNT];
   uint8_t n = visibleItems(items);
   char val[16];
   const bool scroll = n > MENU_ROWS;
   const int xr = scroll ? W - 5 : W - 3;
 
-  u8g2.setFont(F_SMALL);
+  u8g2.setFont(F_TEXT);
   for (uint8_t r = 0; r < MENU_ROWS && (s_menuScroll + r) < n; r++) {
     uint8_t idx = s_menuScroll + r;
     MenuItem it = items[idx];
     int y = MENU_TOP + r * MENU_ROW_H;
-    bool sel = (idx == s_menuCursor);
-    if (sel) {
+    if (idx == s_menuCursor) {
       // Selected row: inverted bar with a pointer
-      u8g2.drawRBox(0, y, scroll ? W - 3 : W, MENU_ROW_H, 2);
+      drawRoundBox(0, y, scroll ? W - 3 : W, MENU_ROW_H, 2);
       u8g2.setDrawColor(0);
-      u8g2.drawTriangle(2, y + 2, 2, y + 8, 6, y + 5);
+      drawPointer(2, y + 3);
     }
-    u8g2.drawStr(9, y + 8, itemLabel(it));
-    itemValueText(it, val, sizeof(val));
-    drawRight(val, xr, y + 8);
+    drawText(9, y + 10, itemLabel(it));
+    itemValueText(it, val);
+    drawRight(val, xr, y + 10);
     u8g2.setDrawColor(1);
   }
 
   if (scroll) {
     int trackH = H - MENU_TOP;
-    int thumbH = (int)imax(6, trackH * MENU_ROWS / n);
+    int thumbH = imax(6, trackH * MENU_ROWS / n);
     int thumbY = MENU_TOP + (trackH - thumbH) * s_menuScroll / (n - MENU_ROWS);
     u8g2.drawVLine(W - 1, MENU_TOP, trackH);
     u8g2.drawBox(W - 2, thumbY, 2, thumbH);
@@ -786,150 +941,124 @@ static void drawEdit() {
   editRange(s_editItem, lo, hi, step);
   char buf[16];
 
-  // Value in the middle; arrows above/below match the stacked [+] / [-] buttons.
-  const int cx = 52, valY = 41;
-  bool canUp = s_editValue < hi, canDown = s_editValue > lo;
-  u8g2.setFont(F_SMALL);
-  if (canUp) drawUpArrow(cx, 14); else drawCenteredIn("max", 0, 104, 19);
+  // Value in the middle. On the right: up / down arrows (matching the stacked [+] / [-]
+  // buttons; an arrow disappears at the end of the range) with the range between them.
+  const int cx = 112, valY = 41;
+  if (s_editValue < hi) drawUpArrow(cx, 13);
+  if (s_editValue > lo) drawDownArrow(cx, 40);
 
-  switch (s_editItem) {
-    case MI_TARGET_HUM:
-      snprintf(buf, sizeof(buf), "%d", s_editValue);
-      drawBigValue(buf, "%", 0, 104, valY);
-      break;
-    case MI_TARGET_TEMP:
-    case MI_MAX_TEMP:
-      snprintf(buf, sizeof(buf), "%d", s_editValue);
-      drawBigValue(buf, DEG_C, 0, 104, valY);
-      break;
-    case MI_TIMER:
-      if (s_editValue == SET_TIMER_INDEFINITE) {
-        u8g2.setFont(F_MED);
-        drawCenteredIn("Indefinite", 0, 104, valY - 5);
-      } else {
-        snprintf(buf, sizeof(buf), "%d:%02d", s_editValue / 60, s_editValue % 60);
-        drawBigValue(buf, "h", 0, 104, valY);
-      }
-      break;
-    default: break;
+  const char* unit = (s_editItem == MI_TARGET_HUM) ? "%" : DEG_C;
+  if (s_editItem != MI_TIMER) {
+    putInt(buf, s_editValue);
+  } else if (s_editValue != SET_TIMER_INDEFINITE) {
+    putTime(buf, s_editValue / 60, s_editValue % 60);           // "h:mm"
+    unit = "h";
+  } else {
+    unit = nullptr;                                             // indefinite timer: text only
+    u8g2.setFont(F_TEXT);
+    drawCenteredIn(F("Indefinite"), 0, 96, valY - 8);
   }
-
-  u8g2.setFont(F_SMALL);
-  if (canDown) drawDownArrow(cx, 45); else drawCenteredIn("min", 0, 104, 50);
+  if (unit) drawBigValue(buf, unit, 0, 96, valY);
 
   // Range on the right
+  u8g2.setFont(F_TEXT);
   if (s_editItem == MI_TIMER) {
-    drawRight(currentDryMode == DRY_MODE_TARGET_TEMP ? "max 8h" : "max 24h", W - 2, 30);
+    drawCenteredIn(currentDryMode == DRY_MODE_TARGET_TEMP ? F("8h") : F("24h"), 96, W - 96, 34);
   } else {
-    snprintf(buf, sizeof(buf), "%d-%d", lo, hi);
-    drawRight(buf, W - 2, 30);
+    char* p = putInt(buf, lo);                                  // "lo-hi"
+    p = putChar(p, '-');
+    putInt(p, hi);
+    drawCenteredIn(buf, 96, W - 96, 34);
   }
 
-  u8g2.drawHLine(0, 52, W);
-  drawCentered("SEL: save   +&-: cancel", 61);
+  drawBottomLine(F("SEL=save  3s=cancel"));
 }
 
 static void drawSensors() {
-  drawHeader("SENSORS", "SEL: back");
-  sensors_event_t hum, temp;
-  bool shtOk = sht4ReadValid(&hum, &temp) && !isnan(temp.temperature);
-  float ntc = readNTC();
+  drawHeader(F("SENSORS"), F("SEL=back"));
+  bool shtOk = climate.shtOk;
   char buf[16];
 
-  u8g2.setFont(F_SMALL);
+  u8g2.setFont(F_TEXT);
+  drawLines(F("NTC air\nBox temp\nBox hum\nFan\nHeater"), 2, 21, 10);
   for (uint8_t i = 0; i < 5; i++) {
-    int y = 18 + i * 8;
+    char* p = buf;
+    bool err = false;
     switch (i) {
-      case 0: u8g2.drawStr(2, y, "NTC (air out)");
-              if (sensorErrorFlags & (ERR_NTC_DISCONNECT | ERR_NTC_SHORT)) snprintf(buf, sizeof(buf), "ERR");
-              else snprintf(buf, sizeof(buf), "%.1f %s", ntc, DEG_C);
+      case 0: err = sensorErrorFlags & (ERR_NTC_DISCONNECT | ERR_NTC_SHORT);
+              p = putFixed1(p, climate.ntc); putStr(p, DEG_C);
               break;
-      case 1: u8g2.drawStr(2, y, "SHT40 temp");
-              if (shtOk) snprintf(buf, sizeof(buf), "%.1f %s", temp.temperature, DEG_C); else snprintf(buf, sizeof(buf), "ERR");
+      case 1: err = !shtOk;
+              p = putFixed1(p, climate.boxTemp); putStr(p, DEG_C);
               break;
-      case 2: u8g2.drawStr(2, y, "SHT40 hum");
-              if (shtOk) snprintf(buf, sizeof(buf), "%.1f %%", hum.relative_humidity); else snprintf(buf, sizeof(buf), "ERR");
+      case 2: err = !shtOk;
+              p = putFixed1(p, climate.boxHum); putChar(p, '%');
               break;
-      case 3: u8g2.drawStr(2, y, "Fan PWM");
-              snprintf(buf, sizeof(buf), "%3u%% (%u)", pct(fanPwmOut), fanPwmOut);
+      default: {                                                 // "35% (89)": Fan / Heater PWM
+              uint8_t duty = (i == 3) ? fanPwmOut : heaterPwmOut;
+              p = putUInt(p, pct(duty)); p = putStr(p, F("% (")); p = putUInt(p, duty); putChar(p, ')');
               break;
-      default: u8g2.drawStr(2, y, "Heater PWM");
-              snprintf(buf, sizeof(buf), "%3u%% (%u)", pct(heaterPwmOut), heaterPwmOut);
-              break;
+      }
     }
-    drawRight(buf, W - 2, y);
-    if (i < 4) {
-      for (int x = 0; x < W; x += 2) u8g2.drawPixel(x, y + 1);   // dotted divider
-    }
+    if (err) putStr(buf, F("ERR"));
+    drawRight(buf, W - 2, 21 + i * 10);
   }
 }
 
 static void drawConfirmCal() {
-  u8g2.setFont(F_SMALL);
-  if (!s_calBox) {
-    drawHeader("AUTOCAL. HEATER");
-    u8g2.setFont(F_SMALL);
-    drawCentered("Tunes the outlet air", 21);
-    char lim[28];
-    snprintf(lim, sizeof(lim), "loop (NTC, max %d\xb0" "C).", (int)HEATER_OUTLET_MAX_C);
-    drawCentered(lim, 30);
-    drawCentered("Empty, closed box.", 39);
-    drawCentered("Takes ~5-20 min.", 48);
-  } else {
-    drawHeader("AUTOCAL. BOX");
-    u8g2.setFont(F_SMALL);
-    drawCentered("Tunes the box temp.", 21);
-    drawCentered(heaterOutletCalibrated() ? "loop (SHT40)." : "loop. Run heater first!", 30);
-    drawCentered("Empty, closed box.", 39);
-    drawCentered("Takes ~30-120 min.", 48);
-  }
-  u8g2.drawHLine(0, 52, W);
-  drawCentered("SEL: start   +&-: cancel", 61);
+  drawHeader(s_calBox ? F("AUTOCAL. BOX") : F("AUTOCAL. HEATER"));
+  u8g2.setFont(F_TEXT);
+  if (s_calBox && !heaterOutletCalibrated()) drawCentered(F("Run heater cal first!"), 22);
+  else drawCentered(s_calBox ? F("Tunes the box loop") : F("Tunes the heater loop"), 22);
+  drawCentered(F("Empty, closed box."), 33);
+  drawCentered(s_calBox ? F("Takes ~30-120 min.") : F("Takes ~5-20 min."), 44);
+  drawBottomLine(F("SEL=start 3s=cancel"));
 }
 
 static void drawCalibrating(unsigned long now) {
   bool outlet = tuneState() == TUNE_OUTLET;
-  drawHeader("CALIBRATING", outlet ? "heater" : "box");
-  char buf[28];
-  u8g2.setFont(F_SMALL);
-  snprintf(buf, sizeof(buf), "%s %.1f%s  cycle %u/%u", outlet ? "Air" : "Box", tuneRelaySetpoint(), "\xb0", tuneCycle(), tuneCyclesNeeded());
-  drawCentered(buf, 20);
+  drawHeader(F("CALIBRATING"), outlet ? F("heater") : F("box"));
+  char buf[24];
 
-  float t, h; bool ok;
-  readClimate(t, h, ok);
-  float ntc = readNTC();
-  const int half = W / 2;
-  u8g2.drawStr(2, 29, "AIR OUT");
-  u8g2.drawStr(half + 3, 29, "BOX");
-  u8g2.drawVLine(half, 22, 29);
-  if (ntc > -100) snprintf(buf, sizeof(buf), "%.1f", ntc); else snprintf(buf, sizeof(buf), "--.-");
-  drawBigValue(buf, DEG_C, 0, half, 50);
-  if (ok) snprintf(buf, sizeof(buf), "%.1f", t); else snprintf(buf, sizeof(buf), "--.-");
-  drawBigValue(buf, DEG_C, half, half, 50);
+  // Outlet air | box temperature, big, with their names below
+  float ntc = climate.ntc;
+  u8g2.drawVLine(W / 2, 14, 36);
+  putTemp(buf, ntc, ntc > -100);
+  drawBigValue(buf, DEG_SIGN, 0, W / 2, 39);
+  putTemp(buf, climate.boxTemp, climate.shtOk);
+  drawBigValue(buf, DEG_SIGN, W / 2, W / 2, 39);
+  drawCenteredIn(F("Air out"), 0, W / 2, 49);
+  drawCenteredIn(F("Box"), W / 2, W / 2, 49);
 
-  unsigned long held = uiInputSelectHeldMs(now);
-  unsigned long menuHeld = uiInputMinusHeldMs(now);
-  if (menuHeld > MENU_HOLD_SHOW_MS) { drawHoldProgress("MENU", menuHeld, 52, UI_MINUS_LONG_MS); return; }
-  if (held > 150) { drawHoldProgress("STOP", held, 52); return; }
-  u8g2.drawHLine(0, 52, W);
-  u8g2.setFont(F_SMALL);
+  if (drawHoldBars(now, F("STOP"), BOTTOM_TOP)) return;
+  // "66° 1/3 12:34": relay set point, measured cycles, time in this run
+  char* p = putInt(buf, lroundf(tuneRelaySetpoint()));
+  p = putChar(p, DEG);
+  p = putChar(p, ' ');
+  p = putUInt(p, tuneCycle());
+  p = putChar(p, '/');
+  p = putUInt(p, tuneCyclesNeeded());
+  p = putChar(p, ' ');
   unsigned long s = tunePhaseElapsedS();
-  snprintf(buf, sizeof(buf), "%lu:%02lu Htr%u%%", s / 60UL, s % 60UL, pct(heaterPwmOut));
-  u8g2.drawStr(2, 61, buf);
-  drawRight("SEL 3s: stop", W - 2, 61);
+  putTime(p, s / 60UL, s % 60UL);
+  u8g2.drawHLine(0, BOTTOM_TOP, W);
+  u8g2.setFont(F_TEXT);
+  drawCentered(buf, BOTTOM_Y);
 }
 
 static void drawToast() {
-  u8g2.setFont(F_MED);
-  int w = u8g2.getStrWidth(s_toastText) + 12;
+  char text[UI_TXT];
+  copyFlashStr(text, s_toastText, sizeof(text));
+  u8g2.setFont(F_TEXT);
+  int w = textWidth(text) + 12;
   if (w > W) w = W;
   int x = (W - w) / 2, y = 24;
   u8g2.setDrawColor(0);
   u8g2.drawBox(x - 2, y - 2, w + 4, 18);
   u8g2.setDrawColor(1);
-  u8g2.drawRBox(x, y, w, 14, 3);
+  drawRoundBox(x, y, w, 14, 3);
   u8g2.setDrawColor(0);
-  drawCentered(s_toastText, y + 11);
+  drawCentered(text, y + 11);
   u8g2.setDrawColor(1);
 }
 
@@ -951,7 +1080,7 @@ static void drawFrame(unsigned long now) {
       else                         drawIdle(now);
       break;
   }
-  if (s_toastText && (long)(s_toastUntil - now) > 0) drawToast();
+  if (s_toastText && (int16_t)(s_toastUntil - (ms16_t)now) > 0) drawToast();
 }
 
 // ============================================================================
@@ -959,6 +1088,12 @@ static void drawFrame(unsigned long now) {
 // ============================================================================
 static void goMain() {
   s_screen = SCR_MAIN;
+  s_dirty = true;
+}
+
+// Switch to another screen and redraw.
+static void goScreen(Screen scr) {
+  s_screen = scr;
   s_dirty = true;
 }
 
@@ -991,7 +1126,6 @@ static void handleMenu(UiEvent ev, unsigned long now) {
     case EV_MINUS:         s_menuCursor = (s_menuCursor + 1 >= n) ? 0 : s_menuCursor + 1; break;   // down (wraps)
     case EV_PLUS_REPEAT:   if (s_menuCursor > 0) s_menuCursor--; break;
     case EV_MINUS_REPEAT:  if (s_menuCursor + 1 < n) s_menuCursor++; break;
-    case EV_COMBO:         goMain(); return;
     case EV_SELECT: {
       MenuItem it = items[s_menuCursor];
       switch (it) {
@@ -1006,7 +1140,7 @@ static void handleMenu(UiEvent ev, unsigned long now) {
         case MI_SENSORS: s_screen = SCR_SENSORS; break;
         case MI_CAL_HEATER:
         case MI_CAL_BOX:
-          if (systemOn()) toast("Stop first", now);
+          if (systemOn()) toast(F("Stop first"), now);
           else { s_calBox = (it == MI_CAL_BOX); s_screen = SCR_CONFIRM_CAL; }
           break;
         case MI_BACK: goMain(); return;
@@ -1028,7 +1162,6 @@ static void handleEdit(UiEvent ev, unsigned long now) {
     case EV_PLUS_REPEAT:   editStep(true); break;
     case EV_MINUS:
     case EV_MINUS_REPEAT:  editStep(false); break;
-    case EV_COMBO:         s_screen = SCR_MENU; break;   // cancel, keep old value
     case EV_SELECT:        editCommit(now); s_screen = SCR_MENU; break;
     default: return;
   }
@@ -1040,19 +1173,18 @@ static void handleEvent(UiEvent ev, unsigned long now) {
     case SCR_MAIN:
       if (ev == EV_MINUS_LONG) { openMenu(); uiInputSuppressUntilRelease(); }
       else if (ev == EV_SELECT_LONG) mainLongPress(now);
-      else if (ev == EV_SELECT) toast("Hold 3 s", now);
+      else if (ev == EV_SELECT) toast(F("Hold 3 s"), now);
       break;
     case SCR_MENU: handleMenu(ev, now); break;
     case SCR_EDIT: handleEdit(ev, now); break;
     case SCR_SENSORS:
-      if (ev == EV_SELECT) { s_screen = SCR_MENU; s_dirty = true; }
-      else if (ev == EV_COMBO) goMain();
+      if (ev == EV_SELECT) goScreen(SCR_MENU);
       break;
     case SCR_CONFIRM_CAL:
       if (ev == EV_SELECT) {
         if (startCalibration(s_calBox)) goMain();
-        else { toast("Not possible", now); s_screen = SCR_MENU; s_dirty = true; }
-      } else if (ev == EV_COMBO) { s_screen = SCR_MENU; s_dirty = true; }
+        else { toast(F("Not possible"), now); goScreen(SCR_MENU); }
+      }
       break;
     default: break;
   }
@@ -1072,7 +1204,7 @@ bool uiInit() {
   displayBegin();
   s_splashStart = millis();
   s_screen = SCR_SPLASH;
-  render(s_splashStart);
+  render(millis());
   return true;
 }
 
@@ -1085,7 +1217,7 @@ void uiTick(unsigned long now, unsigned long bootTestStartTime) {
 
   // ---- splash --------------------------------------------------------------
   if (!s_splashDone) {
-    if (now - s_splashStart >= UI_SPLASH_MS) {
+    if ((ms16_t)((ms16_t)now - s_splashStart) >= UI_SPLASH_MS) {
       s_splashDone = true;
       s_screen = SCR_MAIN;
       uiInputSuppressUntilRelease();   // ignore buttons held during boot
@@ -1096,7 +1228,7 @@ void uiTick(unsigned long now, unsigned long bootTestStartTime) {
   }
 
   // ---- input (every 10 ms) -------------------------------------------------
-  if (now - s_lastPoll >= 10) {
+  if ((ms16_t)((ms16_t)now - s_lastPoll) >= 10) {
     s_lastPoll = now;
     UiEvent ev;
     while ((ev = uiInputPoll(now)) != EV_NONE) {
@@ -1108,6 +1240,12 @@ void uiTick(unsigned long now, unsigned long bootTestStartTime) {
       }
       handleEvent(ev, now);
     }
+  }
+
+  // ---- 3 s editor / confirm timeout: back to the menu, nothing saved --------
+  if ((s_screen == SCR_EDIT || s_screen == SCR_CONFIRM_CAL) && !uiInputAnyHeld() &&
+      (now - uiInputLastActivity()) >= UI_EDIT_TIMEOUT_MS) {
+    goScreen(SCR_MENU);
   }
 
   // ---- 5 s menu timeout ----------------------------------------------------
@@ -1131,15 +1269,15 @@ void uiTick(unsigned long now, unsigned long bootTestStartTime) {
   }
 
   // ---- toast expiry ----------------------------------------------------------
-  if (s_toastText && (long)(s_toastUntil - now) <= 0) {
+  if (s_toastText && (int16_t)(s_toastUntil - (ms16_t)now) <= 0) {
     s_toastText = nullptr;
     s_dirty = true;
   }
 
   // ---- redraw ------------------------------------------------------------------
   bool holdBar = (s_screen == SCR_MAIN) && (uiInputSelectHeldMs(now) > 0 || uiInputMinusHeldMs(now) > 0);
-  unsigned long interval = holdBar ? UI_FAST_REFRESH_MS : UI_REFRESH_MS;
-  if (s_dirty || (now - s_lastDraw) >= interval) {
+  ms16_t interval = holdBar ? UI_FAST_REFRESH_MS : UI_REFRESH_MS;
+  if (s_dirty || (ms16_t)((ms16_t)now - s_lastDraw) >= interval) {
     if (s_blanked && !s_dirty) return;    // nothing to refresh while blank
     s_dirty = false;
     s_lastDraw = now;
