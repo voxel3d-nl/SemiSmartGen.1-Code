@@ -1,8 +1,8 @@
 #ifndef USER_CONFIG_H
 #define USER_CONFIG_H
 
-#define FIRMWARE_VERSION "2.352"
-#define FIRMWARE_BUILD   "B0.21"  // build tag, shown on the splash screen and in the serial boot line
+#define FIRMWARE_VERSION "2.353"
+#define FIRMWARE_BUILD   "B0.22"  // build tag, shown on the splash screen and in the serial boot line
 
 #define DISCORD_INVITE_URL "https://discord.gg/Am5hsrCZjn"
 
@@ -180,9 +180,11 @@
 // I2C bus robustness (display + SHT40 + LED expander share one bus that runs
 // over the 65 cm HMI cable, next to fans, heater and printers)
 // ============================================================================
-// 100 kHz is much more forgiving over the long cable than 400 kHz. The UI only
-// sends the parts of the screen that changed, so it stays responsive.
-#define I2C_CLOCK_HZ        100000UL
+// 80 kHz: a little slower than standard 100 kHz, for extra margin over the long
+// cable. The UI only sends the parts of the screen that changed, so it stays
+// responsive. Nano R4: its Wire library only knows 100 kHz / 400 kHz / 1 MHz,
+// so there any value below 400 kHz runs at 100 kHz (see I2C_WIRE_CLOCK_HZ).
+#define I2C_CLOCK_HZ        80000UL
 // After a failed I2C transfer: free the bus (9 clock pulses + STOP), restart
 // the I2C hardware and re-initialise display, SHT40 and LED expander. Without
 // this, the Nano R4 Wire library stays stuck after a disturbed transfer, the

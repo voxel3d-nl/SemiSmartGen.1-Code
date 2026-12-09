@@ -24,6 +24,11 @@ LEDState ledState = {
 };
 
 static uint8_t lastPhysicalOut = 0xFF;   // 0xFF = unknown: send on the next update
+// Gen.1 main board: the TCA6408A hangs on the printer's I2C (J1), not on the
+// Nano's bus, so it never answers here. Probe once at start-up; if it is not
+// there, leave it alone, so its missing ACKs don't trigger a bus recovery
+// every second (which also kept restarting the SHT40).
+static int8_t s_expander = -1;           // -1 = not probed yet, 0 = absent, 1 = present
 
 static void writeExpanderRGB(uint8_t r, uint8_t g, uint8_t b) {
 #if LED_MANAGER_ENABLED
@@ -33,7 +38,7 @@ static void writeExpanderRGB(uint8_t r, uint8_t g, uint8_t b) {
   if (g > 30) outVal |= (1 << 1);
   if (b > 30) outVal |= (1 << 2);
 
-  if (outVal != lastPhysicalOut) {
+  if (s_expander == 1 && outVal != lastPhysicalOut) {
     Wire.beginTransmission(TCA6408A_ADDR);
     Wire.write(0x01); // Output Port Register
     Wire.write(outVal);
@@ -51,11 +56,16 @@ static void writeExpanderRGB(uint8_t r, uint8_t g, uint8_t b) {
 // re-send the current colour on the next update.
 void initLEDs() {
 #if LED_MANAGER_ENABLED
+  if (s_expander == 0) return;            // not on this bus (probed at start-up)
   // Configure TCA6408A expander outputs for 24V RGB strip driver channels
   Wire.beginTransmission(TCA6408A_ADDR);
   Wire.write(0x03); // Configuration Register
   Wire.write(0x00); // Set all pins as OUTPUT
-  Wire.endTransmission();
+  bool ok = Wire.endTransmission() == 0;
+  if (s_expander < 0) {                   // first call (setup): decide once
+    s_expander = ok ? 1 : 0;
+    if (!ok) Serial.println(F("[LED] No TCA6408A on the I2C bus: strip control off"));
+  }
   lastPhysicalOut = 0xFF;
 #endif
 

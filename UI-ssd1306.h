@@ -33,7 +33,7 @@
 #endif
 
 // ---- UI behaviour ------------------------------------------------------------
-#define UI_MENU_TIMEOUT_MS        5000   // back to main screen after this long without input
+#define UI_MENU_TIMEOUT_MS        20000  // back to main screen after this long without input
 #define UI_EDIT_TIMEOUT_MS        3000   // editor / confirm screen: back to the menu after this long
                                          // without input, WITHOUT saving (only SEL saves)
 #define UI_SENSOR_INFO_TIMEOUT    0      // 1 = Sensor Info page also times out after 5 s
@@ -118,7 +118,7 @@ static void displayBegin() {
 #if OLED_LITE
   u8g2.begin(DISPLAY_ROTATE_180);
 #else
-  u8g2.setBusClock(I2C_CLOCK_HZ);   // user_config.h (100 kHz: robust over the HMI cable)
+  u8g2.setBusClock(I2C_WIRE_CLOCK_HZ);   // user_config.h I2C_CLOCK_HZ (R4: rounded, i2c_lite.h)
   u8g2.begin();
 #endif
   LOG_INFO(Serial.println(F("[DISPLAY] SSD1306 128x64 UI initialized.")));
