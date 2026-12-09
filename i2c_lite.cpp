@@ -49,7 +49,7 @@ void liteI2cInit(uint32_t clockHz) {
   // Internal pull-ups on SDA/SCL, as the Wire library does (the board has external ones too)
   PORTC |= _BV(PORTC4) | _BV(PORTC5);              // SDA = A4 = PC4, SCL = A5 = PC5
   TWSR = 0;                                        // prescaler 1
-  TWBR = (uint8_t)(((F_CPU / clockHz) - 16) / 2);  // 400 kHz -> 12, 100 kHz -> 72
+  TWBR = (uint8_t)(((F_CPU / clockHz) - 16) / 2);  // 400 kHz -> 12, 100 kHz -> 72, 80 kHz -> 92
   TWCR = _BV(TWEN);
 }
 
@@ -134,7 +134,11 @@ static void wireStart() {
   Wire.setWireTimeout(25000);              // us (Nano R4)
   #endif
 #endif
+  #if defined(ARDUINO_ARCH_RENESAS)
+  Wire.setClock(I2C_WIRE_CLOCK_HZ);        // R4: only 100 k / 400 k / 1 MHz are valid (i2c_lite.h)
+#else
   Wire.setClock(s_i2cClock);
+#endif
 }
 
 void liteI2cInit(uint32_t clockHz) {

@@ -125,7 +125,7 @@ static void displayBegin() {
   }
   s_dispAddr = addr;
   u8g2.setI2CAddress(addr * 2);   // U8g2 uses the 8-bit address
-  u8g2.setBusClock(I2C_CLOCK_HZ); // user_config.h (100 kHz: robust over the HMI cable)
+  u8g2.setBusClock(I2C_WIRE_CLOCK_HZ); // user_config.h I2C_CLOCK_HZ (R4: rounded, i2c_lite.h)
   u8g2.begin();
   Serial.print(F("[DISPLAY] SH1107 128x128 UI initialized at 0x"));
   Serial.println(addr, HEX);

@@ -22,6 +22,15 @@
 #include <Arduino.h>
 #include "user_config.h"   // I2C_CLOCK_HZ
 
+// Clock handed to the Wire library (and U8g2). The Nano R4 (Renesas) Wire only
+// supports 100 kHz, 400 kHz and 1 MHz; any other value gives no valid setting,
+// so round to one it supports. Classic Nano (i2c_lite) and ESP32 use I2C_CLOCK_HZ as is.
+#if defined(ARDUINO_ARCH_RENESAS)
+  #define I2C_WIRE_CLOCK_HZ ((I2C_CLOCK_HZ) >= 1000000UL ? 1000000UL : (I2C_CLOCK_HZ) >= 400000UL ? 400000UL : 100000UL)
+#else
+  #define I2C_WIRE_CLOCK_HZ (I2C_CLOCK_HZ)
+#endif
+
 void liteI2cInit(uint32_t clockHz = I2C_CLOCK_HZ);   // safe to call more than once
 
 // Streamed write: liteI2cBeginWrite(addr), any number of liteI2cSend(), then liteI2cStop().

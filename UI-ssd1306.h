@@ -118,7 +118,7 @@ static void displayBegin() {
 #if OLED_LITE
   u8g2.begin(DISPLAY_ROTATE_180);
 #else
-  u8g2.setBusClock(I2C_CLOCK_HZ);   // user_config.h (100 kHz: robust over the HMI cable)
+  u8g2.setBusClock(I2C_WIRE_CLOCK_HZ);   // user_config.h I2C_CLOCK_HZ (R4: rounded, i2c_lite.h)
   u8g2.begin();
 #endif
   LOG_INFO(Serial.println(F("[DISPLAY] SSD1306 128x64 UI initialized.")));
