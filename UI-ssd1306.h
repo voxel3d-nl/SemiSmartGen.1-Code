@@ -835,7 +835,7 @@ static void drawSplash() {
   u8g2.drawHLine(20, 39, W - 40);
   u8g2.setFont(F_TEXT);
   drawCentered(F("Filament dryer"), 50);
-  drawCentered(F("v" FIRMWARE_VERSION), 60);
+  drawCentered(F("v" FIRMWARE_VERSION " " FIRMWARE_BUILD), 60);
 }
 
 // Bottom line with a divider above it (hints, status)

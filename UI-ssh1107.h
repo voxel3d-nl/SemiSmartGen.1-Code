@@ -768,7 +768,7 @@ static void drawSplash() {
   u8g2.setFont(F_MED);
   drawCentered("Filament dryer", 88);
   u8g2.setFont(F_SMALL);
-  drawCentered("v" FIRMWARE_VERSION, 112);
+  drawCentered("v" FIRMWARE_VERSION " " FIRMWARE_BUILD, 112);
 }
 
 static void drawSelfTest() {

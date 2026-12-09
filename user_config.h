@@ -2,7 +2,7 @@
 #define USER_CONFIG_H
 
 #define FIRMWARE_VERSION "2.352"
-#define FIRMWARE_BUILD   "B0.2"   // internal build tag (serial log only, not on screen)
+#define FIRMWARE_BUILD   "B0.21"  // build tag, shown on the splash screen and in the serial boot line
 
 #define DISCORD_INVITE_URL "https://discord.gg/Am5hsrCZjn"
 
