@@ -33,7 +33,7 @@
 #endif
 
 // ---- UI behaviour ------------------------------------------------------------
-#define UI_MENU_TIMEOUT_MS        5000   // back to main screen after this long without input
+#define UI_MENU_TIMEOUT_MS        20000  // back to main screen after this long without input
 #define UI_EDIT_TIMEOUT_MS        3000   // editor / confirm screen: back to the menu after this long
                                          // without input, WITHOUT saving (only SEL saves)
 #define UI_SENSOR_INFO_TIMEOUT    0      // 1 = Sensor Info page also times out after 5 s

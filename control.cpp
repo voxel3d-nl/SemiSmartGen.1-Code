@@ -341,6 +341,7 @@ void initSensors() {
 // ============================================================================
 void updateSensors() {
   static unsigned long lastRetry = 0;
+  static uint8_t consecutiveShtFaults = 0;
 
   // Lost or never found: retry every 2 s
   if (!sht4Initialized && (lastRetry == 0 || millis() - lastRetry > SHT4X_RETRY_MS)) {
@@ -360,6 +361,7 @@ void updateSensors() {
   }
 
   if (ok) {
+    consecutiveShtFaults = 0;
     sensorErrorFlags &= ~ERR_SHT4X_COMM;
     // Verify temperature reading within physical bounds
     if (climate.boxTemp < SHT4X_MIN_VALID_TEMP || climate.boxTemp > SHT4X_MAX_VALID_TEMP) {
@@ -369,7 +371,12 @@ void updateSensors() {
       sensorErrorFlags &= ~ERR_SHT4X_RANGE;
     }
   } else {
-    sensorErrorFlags |= ERR_SHT4X_COMM;
+    // Debounce transient I2C glitches (require 5 consecutive failures = 500 ms)
+    if (consecutiveShtFaults < 5) {
+      consecutiveShtFaults++;
+    } else {
+      sensorErrorFlags |= ERR_SHT4X_COMM;
+    }
   }
   climate.shtOk = ok;
   climate.ntc = readNTC();
