@@ -37,7 +37,7 @@ void setup() {
   static const char BOOT_BANNER_LINE[] FLASH_STR = "====================================================";
   Serial.println(FSTR(BOOT_BANNER_LINE));
 #endif
-  Serial.println(F("   SemiSMART VOXEL3D Carrier v" FIRMWARE_VERSION " (" BOARD_NAME ")"));
+  Serial.println(F("   SemiSMART VOXEL3D Carrier v" FIRMWARE_VERSION " " FIRMWARE_BUILD " (" BOARD_NAME ")"));
 #if SERIAL_LOG_VERBOSE
   Serial.println(F("   License: Apache 2.0 Open Source Framework        "));
   Serial.println(F("   (c) 2024-2025 VOXEL3D Contributors               "));

@@ -2,6 +2,7 @@
 #define USER_CONFIG_H
 
 #define FIRMWARE_VERSION "2.352"
+#define FIRMWARE_BUILD   "B0.2"   // internal build tag (serial log only, not on screen)
 
 #define DISCORD_INVITE_URL "https://discord.gg/Am5hsrCZjn"
 
