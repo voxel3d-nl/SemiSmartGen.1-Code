@@ -17,20 +17,33 @@ enum SystemState {
 };
 
 enum DryMode {
-  DRY_MODE_TARGET_HUM,   // Heat (up to maxDryTemp) until the chamber RH reaches targetHumidity, then hold it
-  DRY_MODE_TARGET_TEMP   // Regulate the chamber to targetTemp (capped at maxDryTemp)
+  DRY_MODE_TARGET_HUM,   // Heat (box up to its safety limit) until the chamber RH reaches targetHumidity, then hold it
+  DRY_MODE_TARGET_TEMP   // Regulate the chamber (SHT40) to targetTemp
 };
 // Legacy names
 #define DRY_MODE_BY_HUM  DRY_MODE_TARGET_HUM
 #define DRY_MODE_BY_TIME DRY_MODE_TARGET_TEMP
 
 // Target Humidity mode behaviour once the target RH is reached:
-//   0 = hold: heater off until RH rises HUM_MODE_HYSTERESIS above target, then heat again
+//   0 = hold: keep the RH below the target with the least heating possible
 //       (runs until the timer ends, or forever with the timer on "indefinite")
 //   1 = finish the cycle as soon as the target RH is reached
 #ifndef HUM_MODE_STOP_AT_TARGET
 #define HUM_MODE_STOP_AT_TARGET 0
 #endif
+// Hold: the box temperature setpoint starts at the box temperature when the target
+// was reached and is adjusted every HUM_HOLD_STEP_MS:
+//   RH above (target - HUM_HOLD_BAND_LO)  -> +1 C    (getting close: more heat)
+//   RH below (target - HUM_HOLD_BAND_HI)  -> -0.5 C  (well below: less heat)
+//   in between                            -> hold
+// So it settles at the lowest box temperature that keeps the RH 0.5-2 % below the
+// target (the SHT40 is accurate to about +-1.8 %RH). Range HUM_HOLD_SP_MIN (20 C: in practice heater off) .. box limit.
+// If the RH still rises HUM_MODE_HYSTERESIS above the target (lid opened, wet
+// spool added), it dries at full air-limited heat again until the target.
+#define HUM_HOLD_STEP_MS    60000UL
+#define HUM_HOLD_BAND_LO    0.5f
+#define HUM_HOLD_BAND_HI    2.0f
+#define HUM_HOLD_SP_MIN     20.0f
 #define HUM_MODE_HYSTERESIS 3.0f
 
 enum ThermalSecurityState {
@@ -70,7 +83,7 @@ extern SystemState currentSystemState;
 extern DryMode currentDryMode;
 extern float targetTemp;
 extern float targetHumidity;
-extern float maxDryTemp;                 // Max. Temperature setting (C), both modes
+extern float maxAirTemp;                 // Max. air temperature (C, heater outlet / NTC), both modes
 extern unsigned long targetTimeSeconds;  // drying timer, 0 = indefinite (Target Humidity mode only)
 extern uint8_t fanPwmOut;                // last duty written to the fan (0-255)
 extern uint8_t heaterPwmOut;             // last duty written to the heater (0-MAX_HEATER_PWM)

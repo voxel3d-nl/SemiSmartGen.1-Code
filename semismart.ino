@@ -37,7 +37,7 @@ void setup() {
   static const char BOOT_BANNER_LINE[] FLASH_STR = "====================================================";
   Serial.println(FSTR(BOOT_BANNER_LINE));
 #endif
-  Serial.println(F("   SemiSMART VOXEL3D Carrier v" FIRMWARE_VERSION " (" BOARD_NAME ")"));
+  Serial.println(F("   SemiSMART VOXEL3D Carrier v" FIRMWARE_VERSION " " FIRMWARE_BUILD " (" BOARD_NAME ")"));
 #if SERIAL_LOG_VERBOSE
   Serial.println(F("   License: Apache 2.0 Open Source Framework        "));
   Serial.println(F("   (c) 2024-2025 VOXEL3D Contributors               "));
@@ -103,7 +103,7 @@ static void i2cRecoverIfNeeded(unsigned long now) {
   if ((uint16_t)((uint16_t)now - lastRecovery) < 1000) return;   // flag stays set: handled next time
   if (!liteI2cTakeError()) return;
   lastRecovery = (uint16_t)now;
-  if (logSkip == 0) Serial.println(F("[I2C] Bus error: bus recovery"));
+  if (logSkip == 0) Serial.println(F("[I2C] Bus recovery"));
   if (++logSkip >= 10) logSkip = 0;                    // log every 10th recovery
   liteI2cBusRecover();      // invisible: ~1 ms
   uiAfterBusRecovery();     // re-initialises the display only if it had the error

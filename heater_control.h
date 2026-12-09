@@ -5,10 +5,10 @@
 // Heater control: two loops plus a hard limit
 //
 //   box loop     SHT40 (box temperature) -> heater demand        (heaterPID, PI)
-//   outlet loop  NTC (air behind the heater) -> heater limit     (PI, holds MAX - MARGIN)
+//   outlet loop  NTC (air behind the heater) -> heater limit     (PI, holds Max. air temp - MARGIN)
 //   heater = min(box demand, outlet limit)
 //
-//   Hard limit: NTC >= HEATER_OUTLET_MAX_C switches the heater off (any code path,
+//   Hard limit: NTC >= maxAirTemp (Max. air temp setting) switches the heater off (any code path,
 //   enforced in setHeaterPWM), until the air is 5 C below the limit again.
 //
 // Autocalibrate (two separate runs): relay (Astrom-Hagglund) test on either the heater
@@ -22,11 +22,11 @@ void heaterCtlReset();    // new drying cycle: clear integrators, boost on
 
 // Hard outlet limit. true = heater must be off. ntc <= -100 (no valid reading) also cuts.
 bool heaterOutletCut(float ntc);
-float heaterOutletSetpoint();
-bool heaterOutletCutActive();   // read-only: hard cut currently latched   // HEATER_OUTLET_MAX_C - HEATER_OUTLET_MARGIN_C
+float heaterOutletSetpoint();   // maxAirTemp - HEATER_OUTLET_MARGIN_C
+bool heaterOutletCutActive();   // read-only: hard cut currently latched
 
-// Normal control step (every 100 ms). rest = heater must rest (hum-mode hold).
-uint8_t heaterCtlCompute(float boxT, float boxSp, float ntc, bool rest);
+// Normal control step (every 100 ms): box loop towards boxSp, limited by the outlet loop.
+uint8_t heaterCtlCompute(float boxT, float boxSp, float ntc);
 bool heaterOutletLimiting();    // true while the outlet loop is holding the heater back
 
 // ---- Autocalibrate ---------------------------------------------------------

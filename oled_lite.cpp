@@ -68,15 +68,18 @@ void OledLite::firstPage() {
   memset(_buf, 0, sizeof(_buf));
 }
 
+void uiInputService();   // UI header: samples the buttons every 10 ms
+
 bool OledLite::nextPage() {
   // Checksum of this band (rotate + add): skip the transfer if it is unchanged
   uint16_t sum = 0;
   for (uint8_t i = 0; i < OLED_W; i++) sum = (uint16_t)((sum << 1) | (sum >> 15)) + _buf[i];
-  if (_full || sum != _sum[_page]) {
+  if (_full || sum != _sum[_page] || _page == _turn) {
     _sum[_page] = sum;
     sendBand();
+    uiInputService();
   }
-  if (++_page >= OLED_H / 8) { _full = false; return false; }
+  if (++_page >= OLED_H / 8) { _full = false; _turn = (_turn + 1) & (OLED_H / 8 - 1); return false; }
   memset(_buf, 0, sizeof(_buf));
   return true;
 }

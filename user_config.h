@@ -2,6 +2,7 @@
 #define USER_CONFIG_H
 
 #define FIRMWARE_VERSION "2.352"
+#define FIRMWARE_BUILD   "B0.21"  // build tag, shown on the splash screen and in the serial boot line
 
 #define DISCORD_INVITE_URL "https://discord.gg/Am5hsrCZjn"
 
@@ -101,7 +102,23 @@
 
 #define DEFAULT_TARGET_HUMIDITY 20.0
 #define DEFAULT_TARGET_TEMP 55.0
+// Fan duty while the dryer is ON (0-255, 255 = 100 %). The fan stays at this
+// speed the whole time; only the heater is regulated. Maximum airflow keeps the
+// outlet air (NTC) cool and spreads the heat through the box.
 #define FAN_SPEED_PWM 255
+
+// Adaptive fan (ON mode). The fan normally runs at FAN_SPEED_PWM. Only when the
+// heater is at full power (its duty cap) and the outlet air (NTC) still stays
+// more than FAN_ADAPT_BAND_C below its target (HEATER_OUTLET_MAX_C - margin)
+// for FAN_ADAPT_DELAY_MS, the fan slows down step by step - not below
+// FAN_ADAPT_MIN_PWM - so the air passes the heater more slowly and gets warmer.
+// As soon as the heater backs off, or the outlet gets within 1 C of its target,
+// the fan speeds up again. (Slowing down only while the heater is at full power
+// means it can never run away like the old fan-follows-heater logic.)
+#define FAN_ADAPT            true
+#define FAN_ADAPT_MIN_PWM    128      // lowest adaptive fan duty (128 = 50 %)
+#define FAN_ADAPT_BAND_C     3.0f     // "can't reach": outlet this far below its target
+#define FAN_ADAPT_DELAY_MS   60000UL  // ...for this long, max. 65000 (a normal warm-up is not a reason)
 
 // ============================================================================
 // Fan start-up
@@ -131,10 +148,13 @@
 // ============================================================================
 // Heater outlet air limit (NTC in the air stream behind the PTC heater)
 // ============================================================================
-// The outlet air never goes above HEATER_OUTLET_MAX_C:
-//  - a PI limiter holds the outlet at (MAX - MARGIN) whenever the box loop asks for more heat
-//  - at MAX the heater is switched off hard, and stays off until the air is 5 C cooler
-//  - at MAX + 15 C a safety fault (E-stop) is raised
+// The user sets "Max. air temp" in the UI (40 C .. HEATER_OUTLET_MAX_C, default
+// HEATER_OUTLET_MAX_C; in Target Temperature mode at least target + 8 C).
+// The outlet air never goes above it:
+//  - a PI limiter holds the outlet at (Max. air temp - MARGIN) whenever the box loop asks for more heat
+//  - at Max. air temp the heater is switched off hard, and stays off until the air is 5 C cooler
+// HEATER_OUTLET_MAX_C is the hardware limit: the highest Max. air temp the UI allows.
+// At HEATER_OUTLET_MAX_C + 15 C a safety fault (E-stop) is raised, whatever the setting.
 #define HEATER_OUTLET_MAX_C     75.0f
 
 // Supply voltage of the NTC divider (main board 5V rail), in mV. Only used on
@@ -168,9 +188,8 @@
 // this, the Nano R4 Wire library stays stuck after a disturbed transfer, the
 // screen freezes and the SHT40 cannot be read any more until a reset.
 #define I2C_RECOVERY        true
-// The whole frame is re-sent this often (same content, so it is invisible);
-// this repairs pixels that a disturbed transfer may have garbled.
-#define UI_FULL_REFRESH_MS  5000
+// (The screen re-sends one unchanged 8-pixel row with every frame, in rotation:
+// invisible, and it repairs pixels that a disturbed transfer may have garbled.)
 // The display's own settings (orientation, multiplex, offset, contrast, ...)
 // are re-sent this often, WITHOUT switching it off or clearing it, so nothing
 // is visible. This repairs a setting that a disturbance changed without an

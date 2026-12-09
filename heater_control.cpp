@@ -92,8 +92,9 @@ void heaterCtlReset() {
 
 bool heaterOutletCutActive() { return s_cut; }
 
+// The outlet air is held HEATER_OUTLET_MARGIN_C below the user's Max. air temp.
 float heaterOutletSetpoint() {
-  return HEATER_OUTLET_MAX_C - HEATER_OUTLET_MARGIN_C;
+  return maxAirTemp - HEATER_OUTLET_MARGIN_C;
 }
 
 // ============================================================================
@@ -102,14 +103,14 @@ float heaterOutletSetpoint() {
 bool heaterOutletCut(float ntc) {
   if (ntc <= -100.0f) return true;    // no valid outlet reading: no heat
   if (s_cut) {
-    if (ntc <= HEATER_OUTLET_MAX_C - 5.0f) {
+    if (ntc <= maxAirTemp - 5.0f) {
       s_cut = false;
-      Serial.println(F("[HEATER] Outlet air cooled, heater on"));
+      LOG_INFO(Serial.println(F("[HEATER] Outlet air cooled, heater on")));
     }
-  } else if (ntc >= HEATER_OUTLET_MAX_C) {
+  } else if (ntc >= maxAirTemp) {
     s_cut = true;
-    Serial.print(F("[HEATER] Outlet air ")); serialPrintFixed1(ntc);
-    Serial.println(F(" C at limit: heater OFF."));
+    // normal air-limit cut (the UI shows LIM): logged in verbose mode only
+    LOG_INFO(Serial.print(F("[HEATER] Outlet air ")); serialPrintFixed1(ntc); Serial.println(F(" C: heater off")));
   }
   return s_cut;
 }
@@ -168,17 +169,14 @@ static bool boostActive(float error) {
   return s_boost;
 }
 
-uint8_t heaterCtlCompute(float boxT, float boxSp, float ntc, bool rest) {
+uint8_t heaterCtlCompute(float boxT, float boxSp, float ntc) {
   float demand;
   float iPrev = heaterPID.integral;
   bool pidRan = false;
   heaterPID.setpoint = boxSp;
   heaterPID.input = boxT;
 
-  if (rest) {
-    heaterPID.integral = 0;
-    demand = 0;
-  } else if (boostActive(boxSp - boxT)) {
+  if (boostActive(boxSp - boxT)) {
     heaterPID.integral = 0;           // no wind-up during boost
     demand = MAX_HEATER_PWM;
   } else {
@@ -317,12 +315,14 @@ bool tuneStart(float boxT, bool box) {
   float sp;
   if (!box) {
     // Heater (outlet air) loop: relay around a point safely below the outlet setpoint
-    sp = clampf(fmaxf(heaterOutletSetpoint() - 9.0f, boxT + 8.0f), 35.0f, heaterOutletSetpoint() - 5.0f);
+    // relay point: 30 C .. outlet setpoint - 5 (>= 32 C, as Max. air temp >= 40)
+    sp = clampf(fmaxf(heaterOutletSetpoint() - 9.0f, boxT + 8.0f), 30.0f, heaterOutletSetpoint() - 5.0f);
     relayBegin(sp, TUNE_OUTLET_HYST);
     s_tune = TUNE_OUTLET;
   } else {
     // Box loop: relay on the SHT40, heat limited by the current outlet loop
-    sp = clampf(boxT + 8.0f, 35.0f, fminf(45.0f, maxDryTemp - 2.0f));
+    // relay point: 30 C .. 45 C, and reachable with the air limit (Max. air temp - 10 >= 30 C)
+    sp = clampf(boxT + 8.0f, 30.0f, fminf(45.0f, maxAirTemp - 10.0f));
     relayBegin(sp, TUNE_BOX_HYST);
     s_tune = TUNE_BOX;
   }
@@ -383,7 +383,7 @@ uint8_t tuneStep(float boxT, float ntc, uint8_t lastApplied) {
     saveGains(box ? CAL_BOX : CAL_OUTLET);
     s_tune = TUNE_DONE;
     s_tuneMsg = box ? "Box cal. done" : "Heater cal. done";
-    Serial.println(box ? F("[TUNE] Box loop done, gains saved.") : F("[TUNE] Heater loop done, gains saved."));
+    LOG_INFO(Serial.println(box ? F("[TUNE] Box loop done, gains saved.") : F("[TUNE] Heater loop done, gains saved.")));
     return 0;
   }
   if (elapsed > (box ? TUNE_BOX_TIMEOUT : TUNE_OUTLET_TIMEOUT)) { tuneFail("Cal. timeout"); return 0; }

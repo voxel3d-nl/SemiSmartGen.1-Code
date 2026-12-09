@@ -259,7 +259,10 @@ void handlePlusMinus(PlusMinus &p, ms16_t now) {
 
 }  // namespace
 
-static UiEvent uiInputPoll(unsigned long nowMs) {
+// Sample the buttons and queue their events (popped in uiTick). Also called
+// while a frame is being sent (uiInputService), so a short tap during a long
+// display transfer is not missed.
+static void uiInputStep(unsigned long nowMs) {
   ms16_t now = (ms16_t)nowMs;
   sample(s_plus.in, now);
   sample(s_minus.in, now);
@@ -282,7 +285,7 @@ static UiEvent uiInputPoll(unsigned long nowMs) {
       s_selLongFired = false;
       s_qCount = 0;
     }
-    return EV_NONE;
+    return;
   }
 
   // ---- [+] and [-] together: ignore both until released -------------------
@@ -318,8 +321,6 @@ static UiEvent uiInputPoll(unsigned long nowMs) {
     if (!s_selLongFired) push(EV_SELECT);
     s_selLongFired = false;
   }
-
-  return pop();
 }
 
 static bool uiInputAnyHeld() {
@@ -393,6 +394,17 @@ static bool s_blanked = false;
 static bool s_dirty = true;
 static ms16_t s_lastDraw = 0;
 static ms16_t s_lastPoll = 0;
+
+// Button sampling every 10 ms: from uiTick, and between the rows / bands of a
+// frame that is being sent to the display (ui_refresh.h, OledLite). At 100 kHz
+// a full frame takes ~100 ms; a tap that started and ended inside it was lost.
+void uiInputService() {
+  unsigned long now = millis();
+  if ((ms16_t)((ms16_t)now - s_lastPoll) >= 10) {
+    s_lastPoll = (ms16_t)now;
+    uiInputStep(now);
+  }
+}
 static unsigned long s_bootTestStart = 0;
 static bool s_wasFault = false;
 
@@ -494,7 +506,7 @@ static __attribute__((noinline)) const __FlashStringHelper* itemLabel(MenuItem i
     case MI_MODE:        return F("Mode");
     case MI_TARGET_HUM:  return F("Target hum.");
     case MI_TARGET_TEMP: return F("Target temp.");
-    case MI_MAX_TEMP:    return F("Max. temp.");
+    case MI_MAX_TEMP:    return F("Max air temp");
     case MI_TIMER:       return F("Timer");
     case MI_CAL_HEATER:  return F("Autocal. heater");
     case MI_CAL_BOX:     return F("Autocal. box");
@@ -516,9 +528,9 @@ static void formatTimer(char* buf, uint16_t minutes) {
 
 static int currentItemValue(MenuItem it) {
   switch (it) {
-    case MI_TARGET_HUM:  return (int)lroundf(targetHumidity);
-    case MI_TARGET_TEMP: return (int)lroundf(targetTemp);
-    case MI_MAX_TEMP:    return (int)lroundf(maxDryTemp);
+    case MI_TARGET_HUM:  return (int)targetHumidity;   // settings are whole numbers
+    case MI_TARGET_TEMP: return (int)targetTemp;
+    case MI_MAX_TEMP:    return (int)maxAirTemp;
     case MI_TIMER:       return (int)settingsTimerMinutes();
     default:             return 0;
   }
@@ -545,8 +557,8 @@ static void itemValueText(MenuItem it, char* buf) {
 static void editRange(MenuItem it, int &lo, int &hi, int &step) {
   switch (it) {
     case MI_TARGET_HUM:  lo = SET_HUM_MIN;  hi = SET_HUM_MAX;              step = SET_HUM_STEP;  break;
-    case MI_TARGET_TEMP: lo = SET_TEMP_MIN; hi = (int)lroundf(maxDryTemp); step = SET_TEMP_STEP; break;
-    case MI_MAX_TEMP:    lo = SET_TEMP_MIN; hi = settingsMaxTempLimit();   step = SET_TEMP_STEP; break;
+    case MI_TARGET_TEMP: lo = SET_TEMP_MIN; hi = settingsBoxTempLimit();   step = SET_TEMP_STEP; break;
+    case MI_MAX_TEMP:    lo = settingsAirTempMin(); hi = SET_AIR_MAX;      step = SET_AIR_STEP;  break;
     case MI_TIMER:
       step = SET_TIMER_STEP_MIN;
       if (currentDryMode == DRY_MODE_TARGET_HUM) { lo = SET_TIMER_INDEFINITE; hi = SET_TIMER_HUM_MAX_MIN; }
@@ -586,9 +598,9 @@ static void editCommit(unsigned long now) {
     settingsSetTimerMinutes((uint16_t)s_editValue);
     if (systemOn()) restartDryTimer();     // new timer counts from now
   } else {
-    // the edited setting: target humidity, target temperature or max. temperature
+    // the edited setting: target humidity, target temperature or max. air temperature
     float* setting = (s_editItem == MI_TARGET_HUM)  ? &targetHumidity :
-                     (s_editItem == MI_TARGET_TEMP) ? &targetTemp : &maxDryTemp;
+                     (s_editItem == MI_TARGET_TEMP) ? &targetTemp : &maxAirTemp;
     *setting = (float)s_editValue;
   }
   settingsSave();
@@ -823,7 +835,7 @@ static void drawSplash() {
   u8g2.drawHLine(20, 39, W - 40);
   u8g2.setFont(F_TEXT);
   drawCentered(F("Filament dryer"), 50);
-  drawCentered(F("v" FIRMWARE_VERSION), 60);
+  drawCentered(F("v" FIRMWARE_VERSION " " FIRMWARE_BUILD), 60);
 }
 
 // Bottom line with a divider above it (hints, status)
@@ -912,17 +924,19 @@ static void drawOn(unsigned long now) {
 
   drawClimate(37);
 
-  // What it is drying to: "Target 50°C" or "Dry to 20% at 55°C"
+  // What it is drying to, and the air limit: "Target 50°C, air 60°C" or "Dry to 20%, air 60°C"
   char* p;
   if (currentDryMode == DRY_MODE_TARGET_TEMP) {
     p = putStr(buf, F("Target "));
-    p = putInt(p, lroundf(fminf(targetTemp, maxDryTemp)));
+    p = putInt(p, (int)targetTemp);
+    p = putStr(p, DEG_C);
   } else {
     p = putStr(buf, F("Dry to "));
-    p = putInt(p, lroundf(targetHumidity));
-    p = putStr(p, F("% at "));
-    p = putInt(p, lroundf(maxDryTemp));
+    p = putInt(p, (int)targetHumidity);
+    p = putChar(p, '%');
   }
+  p = putStr(p, F(", air "));
+  p = putInt(p, (int)maxAirTemp);
   putStr(p, DEG_C);
   u8g2.setFont(F_TEXT);
   drawCentered(buf, 48);
@@ -1234,11 +1248,10 @@ static void handleEvent(UiEvent ev, unsigned long now) {
 static bool s_fullRefresh = true;          // send the whole next frame
 static bool s_displayError = false;        // the display failed: re-initialise it (bus recovery)
 
-// Draw and send one frame. Only the changed 8-pixel rows are sent; every
-// UI_FULL_REFRESH_MS the whole frame is re-sent (invisible, repairs garbled pixels).
+// Draw and send one frame. Only the changed 8-pixel rows are sent, plus one
+// unchanged row in rotation (invisible; repairs pixels a disturbance garbled,
+// the whole screen every 8 or 16 frames, without one long blocking transfer).
 static void render(unsigned long now) {
-  static unsigned long lastFull = 0;
-  if (now - lastFull >= UI_FULL_REFRESH_MS) { lastFull = now; s_fullRefresh = true; }
   bool errBefore = liteI2cErrorPending();
 #if DISPLAY_SETTINGS_REFRESH_MS
   static unsigned long lastSettings = 0;
@@ -1303,10 +1316,10 @@ void uiTick(unsigned long now, unsigned long bootTestStartTime) {
   }
 
   // ---- input (every 10 ms) -------------------------------------------------
-  if ((ms16_t)((ms16_t)now - s_lastPoll) >= 10) {
-    s_lastPoll = now;
+  uiInputService();                     // sample the buttons (every 10 ms)
+  {
     UiEvent ev;
-    while ((ev = uiInputPoll(now)) != EV_NONE) {
+    while ((ev = pop()) != EV_NONE) {
       if (s_blanked) {                      // first press only wakes the screen
         s_blanked = false;
         uiInputSuppressUntilRelease();

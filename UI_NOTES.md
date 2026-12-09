@@ -18,14 +18,18 @@ Info stays open until SELECT (set `UI_SENSOR_INFO_TIMEOUT 1` in ui.h to time it 
 ## Settings
 - Mode: Hum-mode / Temp-mode
 - Target hum.: 15-60 %RH (only listed in Hum-mode)
-- Target temp.: 30 C - Max. temp. (only listed in Temp-mode; `UI_HIDE_UNUSED_TARGET 0` shows both)
-- Max. temp.: 30 C - (safety trip `maxSafeChamberTemp` - 3 C) = 57 C by default
+- Target temp.: box (SHT40) temperature, 30 C - (safety trip `maxSafeChamberTemp` - 3 C) = 57 C
+  (only listed in Temp-mode; `UI_HIDE_UNUSED_TARGET 0` shows both)
+- Max air temp: hottest outlet air (NTC) the heater may blow in, both modes, 40 C - HEATER_OUTLET_MAX_C
+  (75 C, default 75 C). In Temp-mode never less than Target temp + 8 C: raising the target (or switching
+  to Temp-mode) raises it with it. The outlet is held 3 C below it; the heater switches off at it.
+  (Before settings version 2 this was "Max. temp.", a box limit; an old stored value is not taken over.)
 - Timer: 30 min steps. Hum-mode 0:30-24:00 or Indefinite; Temp-mode 0:30-8:00.
   Changing the timer while ON restarts the countdown from now.
 
 ## Control behaviour
-- Temp-mode: PID to min(Target temp, Max temp) until the timer ends.
-- Hum-mode: PID to Max temp while RH > target; heater rests once RH <= target and resumes at
+- Temp-mode: PID on the box (SHT40) to Target temp until the timer ends; outlet air <= Max air temp.
+- Hum-mode: heats as much as Max air temp allows (box capped at 57 C) while RH > target; heater rests once RH <= target and resumes at
   target + 3 %RH. Runs until the timer ends (or forever on Indefinite).
   `HUM_MODE_STOP_AT_TARGET 1` (control.h) ends the cycle at the target instead.
 - Cycle end or user stop: 45 s cool-down fan, then idle. IDLE shows "Cycle done" after a finished cycle.
@@ -58,7 +62,7 @@ NTC = air coming out of the heater, SHT40 = box. Heater control is now two loops
   self-test and manual mode), released at 55 C. 75 C outlet raises a safety fault.
 - "Heater not heating" check now uses the NTC: >= 80 % heater for 60 s while the outlet air is not
   5 C warmer than the box -> fault.
-- Max. temp. setting is capped at outlet setpoint - 2 C (55 C): the box can't get hotter than its air.
+- (Outlet limits now follow the Max air temp setting, see Settings.)
 - ON screen shows the outlet air temperature (AIR) and "LIM" when the outlet loop holds the heater back.
 
 Settings > Autocal. heater (from IDLE, empty closed box):
@@ -87,7 +91,7 @@ semismart.ino includes the selected header; ui.cpp/ui.h/ui_input.cpp/ui_input.h 
 
 SH1107 settings grid (+/- move, SEL open, EXIT tile / Back rows = back one level):
 - MODE: toggles Hum-mode / Temp-mode
-- TARGET: target hum. (or target temp.) and max. temp.
+- TARGET: target hum. (or target temp.) and max air temp
 - TIMER: timer editor
 - CALIB: Heater loop / Box loop autocalibration
 - DIAG: all sensor values, PWM and calibration status (no timeout)

@@ -43,8 +43,11 @@ public:
   // Page loop, as in U8g2:  firstPage(); do { draw... } while (nextPage());
   // The whole picture is drawn 8 times, once for each 8-pixel-high band.
   // A band is only sent to the display if it changed since the last frame
-  // (checksum per band): at 100 kHz a full frame takes ~95 ms, a changing
-  // number only a few ms.
+  // (checksum per band), plus one unchanged band per frame in rotation (repairs
+  // garbled pixels, the whole screen every 8 frames). At 100 kHz a full frame
+  // takes ~95 ms, a changing number only a few ms. After each band sent the
+  // buttons are sampled (uiInputService()), so a tap during a long transfer
+  // is not missed.
   void firstPage();
   bool nextPage();
   // Send every band of the next frame, changed or not (repairs pixels that a
@@ -103,6 +106,7 @@ private:
   FontInfo _fi;
   uint16_t _sum[OLED_H / 8];  // checksum of each band as last sent
   bool _full;                 // send all bands of the current frame
+  uint8_t _turn;              // band re-sent this frame anyway (rotation)
 };
 
 #endif  // OLED_LITE
