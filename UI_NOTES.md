@@ -10,8 +10,8 @@
 | Settings | SELECT | toggle mode, open an editor, Info, Back |
 | Editor | + / - | change value (hold = auto-repeat, faster after 2 s) |
 | Editor | SELECT | save (EEPROM) |
-| Value editor / calibration confirm | 3 s no input | back to the menu, nothing saved (only SEL saves) |
-| Any menu | 5 s no input | back to the active main screen (unsaved edit is discarded) |
+| Value editor / calibration confirm | 10 s no input | back to the menu, nothing saved (only SEL saves) |
+| Any menu | 20 s no input | back to the active main screen (unsaved edit is discarded) |
 
 Info stays open until SELECT (set `UI_SENSOR_INFO_TIMEOUT 1` in ui.h to time it out too).
 
