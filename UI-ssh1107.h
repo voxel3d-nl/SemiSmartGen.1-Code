@@ -36,9 +36,9 @@
 
 // ---- UI behaviour ------------------------------------------------------------
 #define UI_MENU_TIMEOUT_MS        20000  // back to main screen after this long without input
-#define UI_EDIT_TIMEOUT_MS        3000   // editor / confirm screen: back after this long without
+#define UI_EDIT_TIMEOUT_MS        10000   // editor / confirm screen: back after this long without
                                          // input, WITHOUT saving (only SEL saves)
-#define UI_SENSOR_INFO_TIMEOUT    0      // 1 = Info page also times out after 5 s
+#define UI_SENSOR_INFO_TIMEOUT    1      // 1 = Info page also times out (UI_MENU_TIMEOUT_MS)
 #define UI_HIDE_UNUSED_TARGET     1      // 1 = only show the target that belongs to the active mode
 #define UI_SPLASH_MS              1500
 #define UI_TOAST_MS               1200
