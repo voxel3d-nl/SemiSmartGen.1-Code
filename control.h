@@ -132,5 +132,6 @@ void loadPIDParameters();
 const char* getSensorErrorString();
 bool isBootTestActive();
 unsigned long getBootTestRemainingSeconds(unsigned long bootTestStartTimeRef);
+bool heaterCutoutAlertActive();
 
 #endif

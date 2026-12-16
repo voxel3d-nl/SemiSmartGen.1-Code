@@ -1389,6 +1389,12 @@ void uiTick(unsigned long now, unsigned long bootTestStartTime) {
   }
   s_wasFault = fault;
 
+  // ---- thermal cut-out alert (info only) -----------------------------------
+  static bool s_wasCutout = false;
+  bool cutout = heaterCutoutAlertActive();
+  if (cutout && !s_wasCutout) toast("Thermal cut-out?", now);
+  s_wasCutout = cutout;
+
   // ---- screen blanking (displayTimeoutMinutes, 0 = always on) --------------
   if (!s_blanked && displayTimeoutMinutes > 0 && !fault && s_screen == SCR_MAIN &&
       (now - uiInputLastActivity()) >= (unsigned long)displayTimeoutMinutes * 60000UL) {
