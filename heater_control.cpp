@@ -226,6 +226,8 @@ struct Relay {
 };
 static Relay s_r;
 static float s_prevOutKp, s_prevOutKi;   // restored if the run fails / is aborted
+static unsigned long s_stallSince = 0;
+static float s_stallRefNtc = -999.0f;
 
 // Start a new cycle: reset the peak detector and the duty average
 static void relayNewCycle() {
@@ -313,10 +315,11 @@ bool tuneStart(float boxT, bool box) {
   s_tuneMsg = "";
   heaterCtlReset();
   float sp;
+  s_stallSince = 0;
+  s_stallRefNtc = -999.0f;
   if (!box) {
-    // Heater (outlet air) loop: relay around a point safely below the outlet setpoint
-    // relay point: 30 C .. outlet setpoint - 5 (>= 32 C, as Max. air temp >= 40)
-    sp = clampf(fmaxf(heaterOutletSetpoint() - 9.0f, boxT + 8.0f), 30.0f, heaterOutletSetpoint() - 5.0f);
+    // Heater (outlet air) loop: relay around a reachable point (at most 50 C)
+    sp = clampf(fmaxf(heaterOutletSetpoint() - 9.0f, boxT + 8.0f), 30.0f, fminf(50.0f, heaterOutletSetpoint() - 5.0f));
     relayBegin(sp, TUNE_OUTLET_HYST);
     s_tune = TUNE_OUTLET;
   } else {
@@ -387,6 +390,23 @@ uint8_t tuneStep(float boxT, float ntc, uint8_t lastApplied) {
     return 0;
   }
   if (elapsed > (box ? TUNE_BOX_TIMEOUT : TUNE_OUTLET_TIMEOUT)) { tuneFail("Cal. timeout"); return 0; }
+  if (!box && s_r.high) {
+    unsigned long now = millis();
+    if (s_stallSince == 0 || ntc > s_stallRefNtc + 0.5f) {
+      s_stallSince = now;
+      s_stallRefNtc = ntc;
+    } else if (now - s_stallSince >= 180000UL) {
+      // "Can't reach XX C" with the actual relay point (30..50 C, always 2 digits)
+      static char reachMsg[] = "Can't reach 00 C";
+      uint8_t t = (uint8_t)lroundf(s_r.sp);
+      reachMsg[12] = '0' + t / 10;
+      reachMsg[13] = '0' + t % 10;
+      tuneFail(reachMsg);
+      return 0;
+    }
+  } else {
+    s_stallSince = 0;
+  }
   if (!s_r.high) return 0;
   // High phase. Heater loop: full power. Box loop: as much heat as the outlet limit
   // allows (same as normal operation).

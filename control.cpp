@@ -678,7 +678,7 @@ void updateThermalSecurityMonitor() {
 
   bool chamberOverTemp = climate.shtOk && climate.boxTemp > maxSafeChamberTemp;
   bool ntcOverTemp = climate.ntc > MAX_SAFE_NTC_TEMP;
-  bool criticalCondition = chamberOverTemp || ntcOverTemp || sensorErrorFlags != SENSOR_OK;
+  bool criticalCondition = chamberOverTemp || ntcOverTemp || (sensorErrorFlags & ~ERR_THERMAL_RUNAWAY) != SENSOR_OK;
   unsigned long now = millis();
 
   if (thermalSecurityState == THERMAL_SEC_NORMAL) {
@@ -710,21 +710,45 @@ void updateThermalSecurityMonitor() {
 
 // ============================================================================
 // HEATER RUNAWAY / NOT-HEATING CHECK
-// Heater driven hard (>= 80 % of the cap) for 60 s while the outlet air is not even
-// 5 C warmer than the box: the heater (or its supply/fuse) is not working.
+// Remember outlet air temp when heater goes to full power (>= 80 % of cap).
+// After 90 s, outlet air must be at least 3 C warmer than that starting value.
 // ============================================================================
-static void checkHeaterRunaway(float boxT, float ntc) {
+static void checkHeaterRunaway(float ntc) {
   static unsigned long hardSince = 0;
+  static float startNtc = 0.0f;
+  static bool heatingConfirmed = false;
   bool hard = heaterPwmOut >= (MAX_HEATER_PWM * 8) / 10;
-  if (!hard || ntc > boxT + 5.0f) { hardSince = 0; return; }
-  if (hardSince == 0) { hardSince = millis(); return; }
-  if (millis() - hardSince > 60000UL) {
+  if (!hard) { hardSince = 0; heatingConfirmed = false; return; }
+  if (heatingConfirmed) return;
+  if (hardSince == 0) { hardSince = millis(); startNtc = ntc; return; }
+  if (ntc >= startNtc + 3.0f) { heatingConfirmed = true; return; }
+  if (millis() - hardSince > 90000UL) {
     hardSince = 0;
+    heatingConfirmed = false;
     safetyTriggered = true;
     sensorErrorFlags |= ERR_THERMAL_RUNAWAY;
     if (tuneActive()) { tuneAbort(); currentSystemState = SYSTEM_OFF; }
     Serial.println(F("[SAFETY] Heater not heating"));
     forceSafeOutputs();
+  }
+}
+
+static unsigned long s_cutoutAlertUntil = 0;
+
+bool heaterCutoutAlertActive() {
+  return s_cutoutAlertUntil != 0 && (long)(s_cutoutAlertUntil - millis()) > 0;
+}
+
+static void checkThermalCutout(float ntc) {
+  static float peakNtc = -999.0f;
+  static bool cutoutNotified = false;
+  bool hard = heaterPwmOut >= (MAX_HEATER_PWM * 8) / 10;
+  if (!hard || ntc <= -100.0f) { peakNtc = -999.0f; cutoutNotified = false; return; }
+  if (ntc > peakNtc) { peakNtc = ntc; cutoutNotified = false; }
+  if (!cutoutNotified && peakNtc > -100.0f && ntc <= peakNtc - 3.0f) {
+    cutoutNotified = true;
+    s_cutoutAlertUntil = millis() + 5000UL;
+    Serial.println(F("[HEATER] Thermal cut-out? Outlet dropped while heating"));
   }
 }
 
@@ -838,7 +862,8 @@ void runDehumidificationLogic(unsigned long &cooldownStartTimeRef, unsigned long
 
   setHeaterPWM(output);
   updateFanSpeed(heaterPwmOut, cooldownStartTimeRef);
-  checkHeaterRunaway(boxT, ntc);
+  checkHeaterRunaway(ntc);
+  checkThermalCutout(ntc);
 }
 
 bool isBootTestActive() {
