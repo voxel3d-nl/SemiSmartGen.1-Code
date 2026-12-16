@@ -396,7 +396,12 @@ uint8_t tuneStep(float boxT, float ntc, uint8_t lastApplied) {
       s_stallSince = now;
       s_stallRefNtc = ntc;
     } else if (now - s_stallSince >= 180000UL) {
-      tuneFail("Can't reach 50 C");
+      // "Can't reach XX C" with the actual relay point (30..50 C, always 2 digits)
+      static char reachMsg[] = "Can't reach 00 C";
+      uint8_t t = (uint8_t)lroundf(s_r.sp);
+      reachMsg[12] = '0' + t / 10;
+      reachMsg[13] = '0' + t % 10;
+      tuneFail(reachMsg);
       return 0;
     }
   } else {
