@@ -1,4 +1,4 @@
-// Firmware Version: v2.355
+// Firmware Version: v2.356
 #include "functions.h"
 #include "config.h"
 #include "control.h"
