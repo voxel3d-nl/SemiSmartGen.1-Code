@@ -1,7 +1,7 @@
 #ifndef USER_CONFIG_H
 #define USER_CONFIG_H
 
-#define FIRMWARE_VERSION "2.355"
+#define FIRMWARE_VERSION "2.356"
 #define FIRMWARE_BUILD   "B0.23"  // build tag, shown on the splash screen and in the serial boot line
 
 #define DISCORD_INVITE_URL "https://discord.gg/Am5hsrCZjn"
@@ -153,9 +153,18 @@
 // The outlet air never goes above it:
 //  - a PI limiter holds the outlet at (Max. air temp - MARGIN) whenever the box loop asks for more heat
 //  - at Max. air temp the heater is switched off hard, and stays off until the air is 5 C cooler
+// Hardware generation: 1 = Gen 1 (max air temp up to 70 C), 2 = Gen 2 (max air temp up to 80 C)
+#ifndef HARDWARE_GEN
+  #define HARDWARE_GEN 1
+#endif
+
 // HEATER_OUTLET_MAX_C is the hardware limit: the highest Max. air temp the UI allows.
 // At HEATER_OUTLET_MAX_C + 15 C a safety fault (E-stop) is raised, whatever the setting.
-#define HEATER_OUTLET_MAX_C     75.0f
+#if HARDWARE_GEN == 2
+  #define HEATER_OUTLET_MAX_C     80.0f
+#else
+  #define HEATER_OUTLET_MAX_C     70.0f
+#endif
 
 // Supply voltage of the NTC divider (main board 5V rail), in mV. Only used on
 // the Nano ESP32: its ADC measures against ~3.1 V instead of this 5 V, so the

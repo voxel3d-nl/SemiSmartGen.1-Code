@@ -43,7 +43,7 @@
 #define SET_TIMER_INDEFINITE   0          // 0 minutes = run until stopped (hum mode only)
 
 // ---- Defaults --------------------------------------------------------------
-#define SET_DEFAULT_MAX_AIR    SET_AIR_MAX
+#define SET_DEFAULT_MAX_AIR    61
 #define SET_DEFAULT_TIMER_MIN  (4 * 60)
 
 // Highest box temperature: the top of the Target Temperature range, and what
