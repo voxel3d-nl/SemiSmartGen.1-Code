@@ -21,8 +21,8 @@ Info stays open until SELECT (set `UI_SENSOR_INFO_TIMEOUT 1` in ui.h to time it 
 - Target temp.: box (SHT40) temperature, 30 C - (safety trip `maxSafeChamberTemp` - 3 C) = 57 C
   (only listed in Temp-mode; `UI_HIDE_UNUSED_TARGET 0` shows both)
 - Max air temp: hottest outlet air (NTC) the heater may blow in, both modes, 40 C - HEATER_OUTLET_MAX_C
-  (75 C, default 75 C). In Temp-mode never less than Target temp + 8 C: raising the target (or switching
-  to Temp-mode) raises it with it. The outlet is held 3 C below it; the heater switches off at it.
+  (Gen 1: 70 C, Gen 2: 80 C, see HARDWARE_GEN), default 61 C. In Temp-mode never less than
+  Target temp + 8 C: raising the target (or switching to Temp-mode) raises it with it. The outlet is held 3 C below it; the heater switches off at it.
   (Before settings version 2 this was "Max. temp.", a box limit; an old stored value is not taken over.)
 - Timer: 30 min steps. Hum-mode 0:30-24:00 or Indefinite; Temp-mode 0:30-8:00.
   Changing the timer while ON restarts the countdown from now.
@@ -115,3 +115,13 @@ SH1107 grid: the MODE tile shows a water drop in Hum-mode and a thermometer in T
   "Dry to 20% at 55°C") and "Heat xx% Fan yy%" ("LIM" while the outlet air limit
   holds the heater back). The outlet air temperature is on the Info page.
 - All other text uses the 6x10 font; the menu shows 4 rows at a time.
+
+## Max air temp per hardware generation (update 9)
+`HARDWARE_GEN` in user_config.h sets the outlet air limit (HEATER_OUTLET_MAX_C):
+- Gen 1 (default, `HARDWARE_GEN 1`): Max air temp 40-70 C, safety fault at 85 C outlet air.
+  This covers every Gen 1 board revision, including main board Rev1.5.
+- Gen 2 (`HARDWARE_GEN 2`, the second hardware generation): Max air temp 40-80 C, safety fault at 95 C.
+Default Max air temp is now 61 C (was 75 C) on both. Units that already have settings stored keep
+their value, clamped to the new limit at start-up (a stored 75 C becomes 70 C on Gen 1); only new or
+erased settings get 61 C. Temp-mode still raises Max air temp to Target temp + 8 C when needed
+(default target 55 C -> 63 C).

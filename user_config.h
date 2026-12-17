@@ -2,7 +2,7 @@
 #define USER_CONFIG_H
 
 #define FIRMWARE_VERSION "2.356"
-#define FIRMWARE_BUILD   "B0.23"  // build tag, shown on the splash screen and in the serial boot line
+#define FIRMWARE_BUILD   "B0.24"  // build tag, shown on the splash screen and in the serial boot line
 
 #define DISCORD_INVITE_URL "https://discord.gg/Am5hsrCZjn"
 
@@ -149,11 +149,16 @@
 // Heater outlet air limit (NTC in the air stream behind the PTC heater)
 // ============================================================================
 // The user sets "Max. air temp" in the UI (40 C .. HEATER_OUTLET_MAX_C, default
-// HEATER_OUTLET_MAX_C; in Target Temperature mode at least target + 8 C).
+// SET_DEFAULT_MAX_AIR = 61 C in dryer_settings.h; in Target Temperature mode at
+// least target + 8 C).
 // The outlet air never goes above it:
 //  - a PI limiter holds the outlet at (Max. air temp - MARGIN) whenever the box loop asks for more heat
 //  - at Max. air temp the heater is switched off hard, and stays off until the air is 5 C cooler
-// Hardware generation: 1 = Gen 1 (max air temp up to 70 C), 2 = Gen 2 (max air temp up to 80 C)
+// Hardware generation of the SemiSmart board set:
+//   1 = Gen 1: all Gen 1 boards, including main board revision 1.5 (Rev1.5 is a
+//       board revision, not a generation). Max. air temp up to 70 C.
+//   2 = Gen 2: the second hardware generation. Max. air temp up to 80 C.
+// Always call the second generation "Gen 2" (never "Gen 1.5").
 #ifndef HARDWARE_GEN
   #define HARDWARE_GEN 1
 #endif
