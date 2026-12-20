@@ -511,7 +511,7 @@ static __attribute__((noinline)) const __FlashStringHelper* itemLabel(MenuItem i
     case MI_TIMER:       return F("Timer");
     case MI_CAL_HEATER:    return F("Autocal. heater");
     case MI_CAL_BOX:       return F("Autocal. box");
-    case MI_CAL_AIR_LIMIT: return F("Autocal. air lim.");
+    case MI_CAL_AIR_LIMIT: return F("Air limit");   // short: its value ("none-50C") must fit beside it
     case MI_SENSORS:     return F("Info");
     case MI_BACK:        return F("Back");
     default:             return F("");
