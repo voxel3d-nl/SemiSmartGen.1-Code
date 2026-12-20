@@ -35,11 +35,9 @@ static inline uint8_t clampU8(int v, int lo, int hi) {
   return (uint8_t)v;
 }
 
+// The air limit is always 40 .. HEATER_OUTLET_MAX_C (checked when it is stored and loaded)
 uint8_t settingsAirTempMax() {
-  int hi = heaterAirLimitCalibrated() ? heaterAirLimitC() : 50;
-  if (hi > SET_AIR_MAX) hi = SET_AIR_MAX;
-  if (hi < SET_AIR_MIN) hi = SET_AIR_MIN;
-  return (uint8_t)hi;
+  return heaterAirLimitCalibrated() ? heaterAirLimitC() : 50;
 }
 
 uint8_t settingsBoxTempLimit() {

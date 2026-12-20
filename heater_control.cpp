@@ -27,12 +27,9 @@ struct __attribute__((packed)) StoredTune {
   float boxKp, boxKi, outKp, outKi;
 };
 
-#define AIR_LIMIT_MAGIC 0xA14Cu
-struct __attribute__((packed)) StoredAirLimit {
-  uint16_t magic;
-  uint8_t limitC;
-  uint8_t reserved;
-};
+// EEPROM_AIR_LIMIT_ADDR: magic 0x4C 0xA1, then the limit in C (byte-wise: smaller than a struct get/put)
+#define AIR_LIMIT_MAGIC0 0x4C
+#define AIR_LIMIT_MAGIC1 0xA1
 static uint8_t s_airLimitC = 0;
 
 static bool gainsSane(float kp, float ki) {
@@ -42,10 +39,10 @@ static bool gainsSane(float kp, float ki) {
 void heaterCtlInit() {
   StoredTune t;
   EEPROM.get(EEPROM_HEATER_TUNE_ADDR, t);
-  StoredAirLimit al;
-  EEPROM.get(EEPROM_AIR_LIMIT_ADDR, al);
-  if (al.magic == AIR_LIMIT_MAGIC && al.limitC >= 40 && al.limitC <= (uint8_t)HEATER_OUTLET_MAX_C) {
-    s_airLimitC = al.limitC;
+  uint8_t lim = EEPROM.read(EEPROM_AIR_LIMIT_ADDR + 2);
+  if (EEPROM.read(EEPROM_AIR_LIMIT_ADDR) == AIR_LIMIT_MAGIC0 && EEPROM.read(EEPROM_AIR_LIMIT_ADDR + 1) == AIR_LIMIT_MAGIC1
+      && lim >= 40 && lim <= (uint8_t)HEATER_OUTLET_MAX_C) {
+    s_airLimitC = lim;
   }
   if (t.magic == TUNE_MAGIC && t.version == TUNE_VERSION) {
     uint8_t flags = t.flags ? t.flags : (CAL_OUTLET | CAL_BOX);
@@ -100,8 +97,9 @@ uint8_t heaterAirLimitC() { return s_airLimitC; }
 
 static void saveAirLimit(uint8_t limitC) {
   s_airLimitC = limitC;
-  StoredAirLimit al = { AIR_LIMIT_MAGIC, limitC, 0 };
-  EEPROM.put(EEPROM_AIR_LIMIT_ADDR, al);
+  EEPROM.write(EEPROM_AIR_LIMIT_ADDR, AIR_LIMIT_MAGIC0);
+  EEPROM.write(EEPROM_AIR_LIMIT_ADDR + 1, AIR_LIMIT_MAGIC1);
+  EEPROM.write(EEPROM_AIR_LIMIT_ADDR + 2, limitC);
 #if defined(ESP32) || defined(ESP8266)
   EEPROM.commit();
 #endif
@@ -252,16 +250,13 @@ static Relay s_r;
 static float s_prevOutKp, s_prevOutKi;   // restored if the run fails / is aborted
 static unsigned long s_stallSince = 0;
 static float s_stallRefNtc = -999.0f;
-static float s_stallRefBox = -999.0f;
 
 // Air-limit autocalibration state
 static bool s_airHoldPhase = false;
 static bool s_airInCutout = false;
 static uint8_t s_airCutCount = 0;
-static float s_airPeakNtc = -999.0f;
-static float s_airValleyNtc = 999.0f;
-static float s_airLowestPeak = 999.0f;
-static float s_airHoldTarget = 0.0f;
+// Temperatures in 0.1 C steps: integer compares keep this small on the classic Nano.
+static int16_t s_airPeak, s_airValley, s_airLowest, s_airHold, s_airRefNtc, s_airRefBox;
 static unsigned long s_airHoldStart = 0;
 
 // Start a new cycle: reset the peak detector and the duty average
@@ -352,7 +347,6 @@ bool tuneStart(float boxT, TuneState mode) {
   float sp = 0.0f;
   s_stallSince = 0;
   s_stallRefNtc = -999.0f;
-  s_stallRefBox = -999.0f;
   if (mode == TUNE_OUTLET) {
     sp = clampf(fmaxf(heaterOutletSetpoint() - 9.0f, boxT + 8.0f), 30.0f, fminf(50.0f, heaterOutletSetpoint() - 5.0f));
     relayBegin(sp, TUNE_OUTLET_HYST);
@@ -367,10 +361,9 @@ bool tuneStart(float boxT, TuneState mode) {
     s_airHoldPhase = false;
     s_airInCutout = false;
     s_airCutCount = 0;
-    s_airPeakNtc = -999.0f;
-    s_airValleyNtc = 999.0f;
-    s_airLowestPeak = 999.0f;
-    s_airHoldTarget = 0.0f;
+    s_airPeak = -9990;
+    s_airLowest = 9990;
+    s_airHold = 0;
     s_tune = TUNE_AIR_LIMIT;
   } else {
     return false;
@@ -407,13 +400,25 @@ TuneState tuneState() { return s_tune; }
 void tuneClearResult() { if (!tuneActive()) { s_tune = TUNE_IDLE; s_tuneMsg = ""; } }
 uint8_t tuneCycle() { return (s_tune == TUNE_AIR_LIMIT) ? s_airCutCount : s_r.nMeas; }
 uint8_t tuneCyclesNeeded() { return TUNE_CYCLES; }
-float tuneRelaySetpoint() { return (s_tune == TUNE_AIR_LIMIT) ? (s_airHoldPhase ? s_airHoldTarget : 0.0f) : s_r.sp; }
+float tuneRelaySetpoint() { return (s_tune == TUNE_AIR_LIMIT) ? (s_airHoldPhase ? s_airHold * 0.1f : 0.0f) : s_r.sp; }
 unsigned long tunePhaseElapsedS() { return (millis() - s_r.phaseStart) / 1000UL; }
 const char* tuneResultText() { return s_tuneMsg; }
 
 static void tuneFail(const char* msg) {
   tuneEnd(TUNE_FAILED, msg);
   Serial.print(F("[TUNE] Failed: ")); Serial.println(msg);
+}
+
+// Air limit: start the 15 min check at the lowest cut-out peak (whole degrees) - 2 C, at least 40 C
+static uint8_t airHoldBegin(unsigned long now, int16_t t) {
+  s_airHoldPhase = true;
+  int16_t h = (s_airLowest / 10) * 10 - 20;
+  s_airHold = h < 400 ? 400 : h;
+  s_airHoldStart = now;
+  s_airPeak = t;
+  s_outInt = MAX_HEATER_PWM / 2;
+  LOG_INFO(Serial.print(F("[TUNE] Holding at ")); Serial.print(s_airHold / 10); Serial.println(F(" C for 15 min")));
+  return MAX_HEATER_PWM / 2;
 }
 
 uint8_t tuneStep(float boxT, float ntc, uint8_t lastApplied) {
@@ -423,30 +428,24 @@ uint8_t tuneStep(float boxT, float ntc, uint8_t lastApplied) {
 
   if (s_tune == TUNE_AIR_LIMIT) {
     if (elapsed > 180UL * 60UL * 1000UL) { tuneFail("Cal. timeout"); return 0; }
+    int16_t t = (int16_t)(ntc * 10.0f);
     if (!s_airHoldPhase) {
       if (!s_airInCutout) {
-        if (ntc > s_airPeakNtc) s_airPeakNtc = ntc;
-        if (s_airPeakNtc >= 35.0f && ntc <= s_airPeakNtc - 3.0f) {
-          if (s_airPeakNtc < s_airLowestPeak) s_airLowestPeak = s_airPeakNtc;
+        if (t > s_airPeak) s_airPeak = t;
+        if (s_airPeak >= 350 && t <= s_airPeak - 30) {
+          if (s_airPeak < s_airLowest) s_airLowest = s_airPeak;
           s_airCutCount++;
-          LOG_INFO(Serial.print(F("[TUNE] Cut-out ")); Serial.print(s_airCutCount); Serial.print(F("/3 peak=")); serialPrintFixed1(s_airPeakNtc); Serial.println(F(" C")));
-          if (s_airCutCount >= 3) {
-            s_airHoldPhase = true;
-            s_airHoldTarget = fmaxf(40.0f, floorf(s_airLowestPeak) - 2.0f);
-            s_airHoldStart = now;
-            s_airPeakNtc = ntc;
-            s_outInt = MAX_HEATER_PWM / 2;
-            LOG_INFO(Serial.print(F("[TUNE] Holding at ")); serialPrintFixed1(s_airHoldTarget); Serial.println(F(" C for 15 min")));
-            return MAX_HEATER_PWM / 2;
-          }
+          LOG_INFO(Serial.print(F("[TUNE] Cut-out ")); Serial.print(s_airCutCount); Serial.print(F("/3 peak=")); serialPrintFixed1(s_airPeak * 0.1f); Serial.println(F(" C")));
+          if (s_airCutCount >= 3) return airHoldBegin(now, t);
           s_airInCutout = true;
-          s_airValleyNtc = ntc;
+          s_airValley = t;
           s_stallSince = 0;
         } else if (s_airCutCount == 0) {
-          if (s_stallSince == 0 || ntc > s_stallRefNtc + 0.3f || boxT > s_stallRefBox + 0.3f) {
+          int16_t b = (int16_t)(boxT * 10.0f);
+          if (s_stallSince == 0 || t > s_airRefNtc + 3 || b > s_airRefBox + 3) {
             s_stallSince = now;
-            s_stallRefNtc = ntc;
-            s_stallRefBox = boxT;
+            s_airRefNtc = t;
+            s_airRefBox = b;
           } else if (now - s_stallSince >= 600000UL) {
             saveAirLimit((uint8_t)HEATER_OUTLET_MAX_C);
             s_tune = TUNE_DONE;
@@ -456,38 +455,36 @@ uint8_t tuneStep(float boxT, float ntc, uint8_t lastApplied) {
           }
         }
       } else {
-        if (ntc < s_airValleyNtc) s_airValleyNtc = ntc;
-        if (ntc >= s_airValleyNtc + 2.0f) {
+        if (t < s_airValley) s_airValley = t;
+        if (t >= s_airValley + 20) {
           s_airInCutout = false;
-          s_airPeakNtc = ntc;
+          s_airPeak = t;
           s_stallSince = 0;
         }
       }
       return MAX_HEATER_PWM;
-    } else {
-      if (ntc > s_airPeakNtc) s_airPeakNtc = ntc;
-      if (lastApplied >= MAX_HEATER_PWM / 4 && s_airPeakNtc >= s_airHoldTarget - 1.0f && ntc <= s_airPeakNtc - 3.0f) {
-        s_airHoldTarget -= 1.0f;
-        if (s_airHoldTarget < 40.0f) { tuneFail("Limit <40C"); return 0; }
-        s_airHoldStart = now;
-        s_airPeakNtc = ntc;
-        LOG_INFO(Serial.print(F("[TUNE] Cut-out during hold, lowering to ")); serialPrintFixed1(s_airHoldTarget); Serial.println(F(" C")));
-      }
-      if (now - s_airHoldStart >= 15UL * 60UL * 1000UL) {
-        uint8_t lim = (uint8_t)lroundf(s_airHoldTarget);
-        if (lim > (uint8_t)HEATER_OUTLET_MAX_C) lim = (uint8_t)HEATER_OUTLET_MAX_C;
-        saveAirLimit(lim);
-        if (maxAirTemp > (float)lim) maxAirTemp = (float)lim;
-        s_tune = TUNE_DONE;
-        s_tuneMsg = "Air limit done";
-        LOG_INFO(Serial.print(F("[TUNE] Air limit confirmed: ")); Serial.print(lim); Serial.println(F(" C")));
-        return 0;
-      }
-      float e = s_airHoldTarget - ntc;
-      float p = s_outKp * e;
-      s_outInt = clampDuty(s_outInt + s_outKi * e * CTL_DT_S);
-      return (uint8_t)lroundf(clampDuty(p + s_outInt));
     }
+    if (t > s_airPeak) s_airPeak = t;
+    if (lastApplied >= MAX_HEATER_PWM / 4 && s_airPeak >= s_airHold - 10 && t <= s_airPeak - 30) {
+      s_airHold -= 10;
+      if (s_airHold < 400) { tuneFail("Cal. failed"); return 0; }   // limit would be under 40 C
+      s_airHoldStart = now;
+      s_airPeak = t;
+      LOG_INFO(Serial.print(F("[TUNE] Cut-out during hold, lowering to ")); Serial.print(s_airHold / 10); Serial.println(F(" C")));
+    }
+    if (now - s_airHoldStart >= 15UL * 60UL * 1000UL) {
+      uint8_t lim = (uint8_t)(s_airHold / 10);
+      if (lim > (uint8_t)HEATER_OUTLET_MAX_C) lim = (uint8_t)HEATER_OUTLET_MAX_C;
+      saveAirLimit(lim);
+      if (maxAirTemp > lim) maxAirTemp = lim;
+      s_tune = TUNE_DONE;
+      s_tuneMsg = "Air limit done";
+      LOG_INFO(Serial.print(F("[TUNE] Air limit confirmed: ")); Serial.print(lim); Serial.println(F(" C")));
+      return 0;
+    }
+    float e = (s_airHold - t) * 0.1f;
+    s_outInt = clampDuty(s_outInt + s_outKi * e * CTL_DT_S);
+    return (uint8_t)clampDuty(s_outKp * e + s_outInt + 0.5f);
   }
 
   bool box = (s_tune == TUNE_BOX);      // false: heater (outlet air) loop
