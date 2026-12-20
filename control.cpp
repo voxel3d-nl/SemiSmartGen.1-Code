@@ -129,8 +129,8 @@ static void setFanPWM(uint16_t val) {
 
 static void setHeaterPWM(uint16_t val) {
   if (val > MAX_HEATER_PWM) val = MAX_HEATER_PWM;
-  // Hard outlet air limit: applies to every heater write (control, boot test, manual, tuning)
-  if (heaterOutletCut(readNTC())) val = 0;   // evaluated on every write so the latch/hysteresis always runs
+  // Hard outlet air limit: applies to every heater write (except air-limit autocalibration)
+  if (tuneState() != TUNE_AIR_LIMIT && heaterOutletCut(readNTC())) val = 0;
 #if defined(ESP32)
   #if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
     ledcWrite(HEATER_PIN, val);
@@ -562,13 +562,13 @@ bool startDrying() {
   return true;
 }
 
-bool startCalibration(bool box) {
+bool startCalibration(uint8_t mode) {
   if (faultActive() || currentSystemState == SYSTEM_ON || isBootTestActive()) {
     LOG_INFO(Serial.println(F("[CONTROL] Calibration refused")));    // the UI shows "Not possible"
     return false;
   }
   if (!climate.shtOk || climate.ntc <= -100.0f) return false;
-  tuneStart(climate.boxTemp, box);
+  if (!tuneStart(climate.boxTemp, (TuneState)mode)) return false;
   beginRun();
   return true;
 }
@@ -718,8 +718,9 @@ static void checkHeaterRunaway(float ntc) {
   static float startNtc = 0.0f;
   static bool heatingConfirmed = false;
   bool hard = heaterPwmOut >= (MAX_HEATER_PWM * 8) / 10;
-  if (!hard) { hardSince = 0; heatingConfirmed = false; return; }
+  if (!hard || ntc <= -100.0f) { hardSince = 0; heatingConfirmed = false; return; }
   if (heatingConfirmed) return;
+  if (climate.shtOk && ntc >= climate.boxTemp + 5.0f) { heatingConfirmed = true; return; }
   if (hardSince == 0) { hardSince = millis(); startNtc = ntc; return; }
   if (ntc >= startNtc + 3.0f) { heatingConfirmed = true; return; }
   if (millis() - hardSince > 90000UL) {
@@ -745,7 +746,7 @@ static void checkThermalCutout(float ntc) {
   bool hard = heaterPwmOut >= (MAX_HEATER_PWM * 8) / 10;
   if (!hard || ntc <= -100.0f) { peakNtc = -999.0f; cutoutNotified = false; return; }
   if (ntc > peakNtc) { peakNtc = ntc; cutoutNotified = false; }
-  if (!cutoutNotified && peakNtc > -100.0f && ntc <= peakNtc - 3.0f) {
+  if (!cutoutNotified && peakNtc >= 35.0f && ntc <= peakNtc - 3.0f) {
     cutoutNotified = true;
     s_cutoutAlertUntil = millis() + 5000UL;
     Serial.println(F("[HEATER] Thermal cut-out? Outlet dropped while heating"));
@@ -863,7 +864,7 @@ void runDehumidificationLogic(unsigned long &cooldownStartTimeRef, unsigned long
   setHeaterPWM(output);
   updateFanSpeed(heaterPwmOut, cooldownStartTimeRef);
   checkHeaterRunaway(ntc);
-  checkThermalCutout(ntc);
+  if (tuneState() != TUNE_AIR_LIMIT) checkThermalCutout(ntc);
 }
 
 bool isBootTestActive() {

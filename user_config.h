@@ -1,7 +1,7 @@
 #ifndef USER_CONFIG_H
 #define USER_CONFIG_H
 
-#define FIRMWARE_VERSION "2.356"
+#define FIRMWARE_VERSION "2.359"
 #define FIRMWARE_BUILD   "B0.24"  // build tag, shown on the splash screen and in the serial boot line
 
 #define DISCORD_INVITE_URL "https://discord.gg/Am5hsrCZjn"
