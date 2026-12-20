@@ -460,7 +460,7 @@ static void itemValueText(MenuItem it, char* buf, size_t len) {
     case MI_SENSORS:     snprintf(buf, len, ">"); break;
     case MI_CAL_HEATER:    snprintf(buf, len, "%s", heaterOutletCalibrated() ? "done" : "default"); break;
     case MI_CAL_BOX:       snprintf(buf, len, "%s", heaterBoxCalibrated() ? "done" : "default"); break;
-    case MI_CAL_AIR_LIMIT: if (heaterAirLimitCalibrated()) snprintf(buf, len, "%u %s", heaterAirLimitC(), DEG_C); else snprintf(buf, len, "default"); break;
+    case MI_CAL_AIR_LIMIT: if (heaterAirLimitCalibrated()) snprintf(buf, len, "%u %s", heaterAirLimitC(), DEG_C); else snprintf(buf, len, "none-50C"); break;
     default:             buf[0] = '\0'; break;
   }
 }
@@ -1100,7 +1100,7 @@ static void drawConfirmCal() {
   drawCentered("Use an empty,", 66);
   drawCentered("closed box.", 79);
   u8g2.setFont(F_HEAD);
-  drawCentered(s_calMode == TUNE_BOX ? "~30-120 min" : (s_calMode == TUNE_AIR_LIMIT ? "~15-60 min" : "~5-20 min"), 102);
+  drawCentered(s_calMode == TUNE_BOX ? "~30-120 min" : (s_calMode == TUNE_AIR_LIMIT ? "~60-120 min" : "~5-20 min"), 102);
   drawFooter("3s: CANCEL", "SEL: START");
 }
 

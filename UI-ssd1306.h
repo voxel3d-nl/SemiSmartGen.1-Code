@@ -552,7 +552,7 @@ static void itemValueText(MenuItem it, char* buf) {
     case MI_SENSORS:     putChar(buf, '>'); break;
     case MI_CAL_HEATER:    putStr(buf, heaterOutletCalibrated() ? F("done") : F("no")); break;
     case MI_CAL_BOX:       putStr(buf, heaterBoxCalibrated() ? F("done") : F("no")); break;
-    case MI_CAL_AIR_LIMIT: if (heaterAirLimitCalibrated()) { p = putUInt(buf, heaterAirLimitC()); p = putChar(p, ' '); putStr(p, DEG_C); } else putStr(buf, F("no")); break;
+    case MI_CAL_AIR_LIMIT: if (heaterAirLimitCalibrated()) { p = putUInt(buf, heaterAirLimitC()); p = putChar(p, ' '); putStr(p, DEG_C); } else putStr(buf, F("none-50C")); break;
     default:             break;
   }
 }
@@ -1067,7 +1067,7 @@ static void drawConfirmCal() {
   else if (s_calMode == TUNE_AIR_LIMIT) drawCentered(F("Finds max air limit"), 22);
   else drawCentered(s_calMode == TUNE_BOX ? F("Tunes the box loop") : F("Tunes the heater loop"), 22);
   drawCentered(F("Empty, closed box."), 33);
-  drawCentered(s_calMode == TUNE_BOX ? F("Takes ~30-120 min.") : (s_calMode == TUNE_AIR_LIMIT ? F("Takes ~15-60 min.") : F("Takes ~5-20 min.")), 44);
+  drawCentered(s_calMode == TUNE_BOX ? F("Takes ~30-120 min.") : (s_calMode == TUNE_AIR_LIMIT ? F("Takes ~60-120 min.") : F("Takes ~5-20 min.")), 44);
   drawBottomLine(F("SEL=start 3s=cancel"));
 }
 

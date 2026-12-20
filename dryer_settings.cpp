@@ -36,10 +36,8 @@ static inline uint8_t clampU8(int v, int lo, int hi) {
 }
 
 uint8_t settingsAirTempMax() {
-  int hi = SET_AIR_MAX;
-  if (heaterAirLimitCalibrated() && heaterAirLimitC() < hi) {
-    hi = heaterAirLimitC();
-  }
+  int hi = heaterAirLimitCalibrated() ? heaterAirLimitC() : 50;
+  if (hi > SET_AIR_MAX) hi = SET_AIR_MAX;
   if (hi < SET_AIR_MIN) hi = SET_AIR_MIN;
   return (uint8_t)hi;
 }

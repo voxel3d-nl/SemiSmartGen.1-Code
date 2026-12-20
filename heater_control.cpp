@@ -252,6 +252,7 @@ static Relay s_r;
 static float s_prevOutKp, s_prevOutKi;   // restored if the run fails / is aborted
 static unsigned long s_stallSince = 0;
 static float s_stallRefNtc = -999.0f;
+static float s_stallRefBox = -999.0f;
 
 // Air-limit autocalibration state
 static bool s_airHoldPhase = false;
@@ -351,6 +352,7 @@ bool tuneStart(float boxT, TuneState mode) {
   float sp = 0.0f;
   s_stallSince = 0;
   s_stallRefNtc = -999.0f;
+  s_stallRefBox = -999.0f;
   if (mode == TUNE_OUTLET) {
     sp = clampf(fmaxf(heaterOutletSetpoint() - 9.0f, boxT + 8.0f), 30.0f, fminf(50.0f, heaterOutletSetpoint() - 5.0f));
     relayBegin(sp, TUNE_OUTLET_HYST);
@@ -420,7 +422,7 @@ uint8_t tuneStep(float boxT, float ntc, uint8_t lastApplied) {
   unsigned long elapsed = now - s_r.phaseStart;
 
   if (s_tune == TUNE_AIR_LIMIT) {
-    if (elapsed > 120UL * 60UL * 1000UL) { tuneFail("Cal. timeout"); return 0; }
+    if (elapsed > 180UL * 60UL * 1000UL) { tuneFail("Cal. timeout"); return 0; }
     if (!s_airHoldPhase) {
       if (!s_airInCutout) {
         if (ntc > s_airPeakNtc) s_airPeakNtc = ntc;
@@ -440,11 +442,12 @@ uint8_t tuneStep(float boxT, float ntc, uint8_t lastApplied) {
           s_airInCutout = true;
           s_airValleyNtc = ntc;
           s_stallSince = 0;
-        } else {
-          if (s_stallSince == 0 || ntc > s_stallRefNtc + 0.5f) {
+        } else if (s_airCutCount == 0) {
+          if (s_stallSince == 0 || ntc > s_stallRefNtc + 0.3f || boxT > s_stallRefBox + 0.3f) {
             s_stallSince = now;
             s_stallRefNtc = ntc;
-          } else if (now - s_stallSince >= 180000UL) {
+            s_stallRefBox = boxT;
+          } else if (now - s_stallSince >= 600000UL) {
             saveAirLimit((uint8_t)HEATER_OUTLET_MAX_C);
             s_tune = TUNE_DONE;
             s_tuneMsg = "No air limit";
