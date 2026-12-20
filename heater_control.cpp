@@ -410,7 +410,7 @@ static void tuneFail(const char* msg) {
 }
 
 // Air limit: start the 15 min check at the lowest cut-out peak (whole degrees) - 2 C, at least 40 C
-static uint8_t airHoldBegin(unsigned long now, int16_t t) {
+static __attribute__((noinline)) uint8_t airHoldBegin(unsigned long now, int16_t t) {
   s_airHoldPhase = true;
   int16_t h = (s_airLowest / 10) * 10 - 20;
   s_airHold = h < 400 ? 400 : h;
@@ -440,13 +440,16 @@ uint8_t tuneStep(float boxT, float ntc, uint8_t lastApplied) {
           s_airInCutout = true;
           s_airValley = t;
           s_stallSince = 0;
-        } else if (s_airCutCount == 0) {
+        } else {
+          // Stalled: outlet and box both rose < 0.3 C in 10 min. After a cut-out, check the
+          // lowest peak so far (the heater may not reach it again); without one: no air limit.
           int16_t b = (int16_t)(boxT * 10.0f);
           if (s_stallSince == 0 || t > s_airRefNtc + 3 || b > s_airRefBox + 3) {
             s_stallSince = now;
             s_airRefNtc = t;
             s_airRefBox = b;
           } else if (now - s_stallSince >= 600000UL) {
+            if (s_airCutCount) return airHoldBegin(now, t);
             saveAirLimit((uint8_t)HEATER_OUTLET_MAX_C);
             s_tune = TUNE_DONE;
             s_tuneMsg = "No air limit";
