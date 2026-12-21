@@ -30,10 +30,10 @@ uint8_t heaterCtlCompute(float boxT, float boxSp, float ntc);
 bool heaterOutletLimiting();    // true while the outlet loop is holding the heater back
 
 // ---- Autocalibrate ---------------------------------------------------------
-enum TuneState : uint8_t { TUNE_IDLE, TUNE_OUTLET, TUNE_BOX, TUNE_DONE, TUNE_FAILED, TUNE_ABORTED };
-// TUNE_OUTLET = "Autocal. heater" running, TUNE_BOX = "Autocal. box" running
+enum TuneState : uint8_t { TUNE_IDLE, TUNE_OUTLET, TUNE_BOX, TUNE_AIR_LIMIT, TUNE_DONE, TUNE_FAILED, TUNE_ABORTED };
+// TUNE_OUTLET = "Autocal. heater", TUNE_BOX = "Autocal. box", TUNE_AIR_LIMIT = "Autocal. air limit"
 
-bool tuneStart(float boxT, bool box);   // box=false: heater (outlet) loop, box=true: box loop
+bool tuneStart(float boxT, TuneState mode);
 void tuneAbort();
 bool tuneActive();              // TUNE_OUTLET or TUNE_BOX
 TuneState tuneState();
@@ -51,5 +51,7 @@ void heaterGains(float &boxKp, float &boxKi, float &outKp, float &outKi);
 bool heaterGainsCalibrated();   // any loop
 bool heaterOutletCalibrated();
 bool heaterBoxCalibrated();
+bool heaterAirLimitCalibrated();
+uint8_t heaterAirLimitC();      // 0 if not calibrated, else calibrated limit in C
 
 #endif

@@ -115,7 +115,7 @@ void updateThermalSecurityMonitor();
 const char* getThermalSecurityStateString();
 float readNTC();
 int readNTC_ADC();
-bool startCalibration(bool box);         // IDLE -> autocalibration run: box=false heater loop, box=true box loop
+bool startCalibration(uint8_t mode);     // IDLE -> autocalibration run (TuneState: TUNE_OUTLET, TUNE_BOX, TUNE_AIR_LIMIT)
 bool startDrying();                      // IDLE -> ON; returns false (refused) while a safety fault is active
 void stopDrying();                       // ON -> IDLE (runs the 45 s cool-down fan)
 void restartDryTimer();                  // restart the countdown from now

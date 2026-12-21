@@ -1,0 +1,114 @@
+name: Arduino Sketch Lint & Build CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - MinorChanges
+  pull_request:
+    branches:
+      - main
+      - master
+      - MinorChanges
+  workflow_dispatch:
+
+jobs:
+  lint-sketch:
+    name: Code Linting & Static Analysis
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Arduino sketch structure & firmware policies
+        run: |
+          set -euo pipefail
+          INO_COUNT=$(find . -maxdepth 4 -name "*.ino" -not -path "*/backups/*" | wc -l)
+          if [ "$INO_COUNT" -eq 0 ]; then
+            echo "::error::No .ino entry file found in repository."
+            exit 1
+          fi
+          if grep -rnE "\bLittleFS\b|LittleFS\.h" --include="*.ino" --include="*.cpp" --include="*.h" --exclude-dir=backups . ; then
+            echo "::error::Forbidden LittleFS usage detected in sketch sources."
+            exit 1
+          fi
+          for hdr in $(find . -maxdepth 4 \( -name "*.h" -o -name "*.hpp" \) -not -path "*/backups/*"); do
+            if ! grep -qE "^[[:space:]]*#[[:space:]]*(pragma[[:space:]]+once|ifndef[[:space:]]+)" "$hdr"; then
+              echo "::warning file=$hdr,line=1::Header file is missing #pragma once or #ifndef include guard."
+            fi
+          done
+          echo "Firmware structure & policy checks passed."
+
+      - name: Run C++/Arduino static lint (cpplint)
+        run: |
+          python3 -m pip install --quiet cpplint
+          FILES=$(find . -maxdepth 4 \( -name "*.ino" -o -name "*.cpp" -o -name "*.h" -o -name "*.hpp" \) -not -path "*/backups/*")
+          if [ -n "$FILES" ]; then
+            cpplint --extensions=ino,cpp,h,hpp --filter=-legal/copyright,-whitespace,-readability/todo,-runtime/references,-build/include_subdir $FILES || true
+          fi
+
+  build-firmware:
+    name: Build Test (${{ matrix.label }})
+    runs-on: ubuntu-latest
+    needs: lint-sketch
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - fqbn: "arduino:renesas_uno:nanor4"
+            core: "arduino:renesas_uno"
+            board_url: ""
+            label: "Arduino Nano R4"
+          - fqbn: "esp32:esp32:nano_nora"
+            core: "esp32:esp32"
+            board_url: "https://espressif.github.io/arduino-esp32/package_esp32_index.json"
+            label: "Arduino Nano ESP32"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Arduino CLI
+        uses: arduino/setup-arduino-cli@v1
+        with:
+          version: latest
+
+      - name: Install Arduino core (${{ matrix.core }})
+        run: |
+          arduino-cli config init --overwrite || true
+          if [ -n "${{ matrix.board_url }}" ]; then
+            arduino-cli config add board_manager.additional_urls "${{ matrix.board_url }}"
+          fi
+          arduino-cli core update-index
+          arduino-cli core install "${{ matrix.core }}"
+
+      - name: Install sketch libraries
+        run: |
+          arduino-cli lib install "Servo" || true
+          arduino-cli lib install "Adafruit Unified Sensor" || true
+
+      - name: Compile sketch & verify binary (${{ matrix.fqbn }})
+        run: |
+          set -euo pipefail
+          SKETCH_INO=$(find . -maxdepth 4 -name "*.ino" -not -path "*/backups/*" | head -n 1)
+          if [ -z "$SKETCH_INO" ]; then
+            echo "::error::No .ino sketch file found in repository"
+            exit 1
+          fi
+          SKETCH_DIR=$(dirname "$SKETCH_INO")
+          BASE_NAME=$(basename "$SKETCH_INO" .ino)
+          DIR_NAME=$(basename "$SKETCH_DIR")
+          if [ "$DIR_NAME" != "$BASE_NAME" ]; then
+            BUILD_DIR="/tmp/arduino_build/$BASE_NAME"
+            mkdir -p "$BUILD_DIR"
+            cp -R "$SKETCH_DIR"/. "$BUILD_DIR"/
+            SKETCH_DIR="$BUILD_DIR"
+          fi
+          arduino-cli compile --fqbn "${{ matrix.fqbn }}" --warnings default "$SKETCH_DIR" | tee /tmp/compile_output.log
+          echo "### Firmware Build Summary (${{ matrix.label }})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Target FQBN:** `${{ matrix.fqbn }}`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Compiler Warnings:** `default`" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          tail -n 12 /tmp/compile_output.log >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"

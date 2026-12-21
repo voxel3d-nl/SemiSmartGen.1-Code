@@ -1,6 +1,7 @@
 #include "dryer_settings.h"
 #include "config.h"
 #include "control.h"
+#include "heater_control.h"
 
 #define SETTINGS_MAGIC   0x5D3Au
 // Version 2: the byte "maxTemp" is the Max. air temperature (outlet, NTC). In
@@ -34,10 +35,16 @@ static inline uint8_t clampU8(int v, int lo, int hi) {
   return (uint8_t)v;
 }
 
+// The air limit is always 40 .. HEATER_OUTLET_MAX_C (checked when it is stored and loaded)
+uint8_t settingsAirTempMax() {
+  return heaterAirLimitCalibrated() ? heaterAirLimitC() : 50;
+}
+
 uint8_t settingsBoxTempLimit() {
   int lim = (int)maxSafeChamberTemp - SET_MAXTEMP_MARGIN;
   // the Max. air temp must still fit SET_AIR_ABOVE_TARGET above the target
-  if (lim > SET_AIR_MAX - SET_AIR_ABOVE_TARGET) lim = SET_AIR_MAX - SET_AIR_ABOVE_TARGET;
+  int airMax = settingsAirTempMax();
+  if (lim > airMax - SET_AIR_ABOVE_TARGET) lim = airMax - SET_AIR_ABOVE_TARGET;
   if (lim < SET_TEMP_MIN) lim = SET_TEMP_MIN;
   return (uint8_t)lim;
 }
@@ -48,6 +55,8 @@ uint8_t settingsAirTempMin() {
     int t = (int)targetTemp + SET_AIR_ABOVE_TARGET;   // targetTemp is whole degrees (clamped above)
     if (t > lo) lo = t;
   }
+  uint8_t hi = settingsAirTempMax();
+  if (lo > hi) lo = hi;
   return (uint8_t)lo;
 }
 
@@ -62,7 +71,7 @@ __attribute__((noinline)) void settingsSetTimerMinutes(uint16_t minutes) {
 
 void settingsClampAll() {
   targetTemp     = clampU8((int)lroundf(targetTemp), SET_TEMP_MIN, settingsBoxTempLimit());
-  maxAirTemp     = clampU8((int)lroundf(maxAirTemp), settingsAirTempMin(), SET_AIR_MAX);   // after the target
+  maxAirTemp     = clampU8((int)lroundf(maxAirTemp), settingsAirTempMin(), settingsAirTempMax());   // after the target
   targetHumidity = clampU8((int)lroundf(targetHumidity), SET_HUM_MIN, SET_HUM_MAX);
 
   uint16_t t = settingsTimerMinutes();

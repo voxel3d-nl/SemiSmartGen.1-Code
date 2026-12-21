@@ -50,9 +50,9 @@
 // Target Humidity mode heats the box to.
 uint8_t settingsBoxTempLimit();
 
-// Lowest Max. air temp right now: SET_AIR_MIN, and in Target Temperature mode
-// at least targetTemp + SET_AIR_ABOVE_TARGET.
+// Lowest / highest Max. air temp right now.
 uint8_t settingsAirTempMin();
+uint8_t settingsAirTempMax();
 
 // Clamp all live settings into their valid ranges (and the timer to the
 // active mode's limits). Call after changing the mode.

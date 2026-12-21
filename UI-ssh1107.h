@@ -359,6 +359,7 @@ enum MenuItem : uint8_t {
   MI_TIMER,
   MI_CAL_HEATER,
   MI_CAL_BOX,
+  MI_CAL_AIR_LIMIT,
   MI_SENSORS,
   MI_BACK,
   MI_COUNT
@@ -368,7 +369,7 @@ static unsigned long s_splashStart = 0;
 static bool s_splashDone = false;
 static MenuItem s_editItem = MI_TARGET_HUM;
 static int s_editValue = 0;
-static bool s_calBox = false;        // confirm screen: false = heater loop, true = box loop
+static uint8_t s_calMode = TUNE_OUTLET; // confirm screen: TUNE_OUTLET, TUNE_BOX, TUNE_AIR_LIMIT
 
 static const char* s_toastText = nullptr;
 static unsigned long s_toastUntil = 0;
@@ -423,8 +424,9 @@ static const char* itemLabel(MenuItem it) {
     case MI_TARGET_TEMP: return "Target temp.";
     case MI_MAX_TEMP:    return "Max air temp";
     case MI_TIMER:       return "Timer";
-    case MI_CAL_HEATER:  return "Autocal. heater";
-    case MI_CAL_BOX:     return "Autocal. box";
+    case MI_CAL_HEATER:    return "Autocal. heater";
+    case MI_CAL_BOX:       return "Autocal. box";
+    case MI_CAL_AIR_LIMIT: return "Autocal. air limit";
     case MI_SENSORS:     return "Info";
     case MI_BACK:        return "Back";
     default:             return "";
@@ -456,8 +458,9 @@ static void itemValueText(MenuItem it, char* buf, size_t len) {
     case MI_MAX_TEMP:    snprintf(buf, len, "%d %s", value, DEG_C); break;
     case MI_TIMER:       formatTimer(buf, len, (uint16_t)value); break;
     case MI_SENSORS:     snprintf(buf, len, ">"); break;
-    case MI_CAL_HEATER:  snprintf(buf, len, "%s", heaterOutletCalibrated() ? "done" : "default"); break;
-    case MI_CAL_BOX:     snprintf(buf, len, "%s", heaterBoxCalibrated() ? "done" : "default"); break;
+    case MI_CAL_HEATER:    snprintf(buf, len, "%s", heaterOutletCalibrated() ? "done" : "default"); break;
+    case MI_CAL_BOX:       snprintf(buf, len, "%s", heaterBoxCalibrated() ? "done" : "default"); break;
+    case MI_CAL_AIR_LIMIT: if (heaterAirLimitCalibrated()) snprintf(buf, len, "%u %s", heaterAirLimitC(), DEG_C); else snprintf(buf, len, "none-50C"); break;
     default:             buf[0] = '\0'; break;
   }
 }
@@ -466,7 +469,7 @@ static void editRange(MenuItem it, int &lo, int &hi, int &step) {
   switch (it) {
     case MI_TARGET_HUM:  lo = SET_HUM_MIN;  hi = SET_HUM_MAX;              step = SET_HUM_STEP;  break;
     case MI_TARGET_TEMP: lo = SET_TEMP_MIN; hi = settingsBoxTempLimit();   step = SET_TEMP_STEP; break;
-    case MI_MAX_TEMP:    lo = settingsAirTempMin(); hi = SET_AIR_MAX;      step = SET_AIR_STEP;  break;
+    case MI_MAX_TEMP:    lo = settingsAirTempMin(); hi = settingsAirTempMax(); step = SET_AIR_STEP; break;
     case MI_TIMER:
       step = SET_TIMER_STEP_MIN;
       if (currentDryMode == DRY_MODE_TARGET_HUM) { lo = SET_TIMER_INDEFINITE; hi = SET_TIMER_HUM_MAX_MIN; }
@@ -591,6 +594,7 @@ static uint8_t subItems(MenuItem* out) {
   } else {
     out[n++] = MI_CAL_HEATER;
     out[n++] = MI_CAL_BOX;
+    out[n++] = MI_CAL_AIR_LIMIT;
   }
   out[n++] = MI_BACK;
   return n;
@@ -909,8 +913,8 @@ static void drawTile(uint8_t m, int x, int y, int w, int h, bool sel) {
       break;
     }
     case MOD_CALIB: {
-      uint8_t n = (heaterOutletCalibrated() ? 1 : 0) + (heaterBoxCalibrated() ? 1 : 0);
-      snprintf(val, sizeof(val), "%u/2", n);
+      uint8_t n = (heaterOutletCalibrated() ? 1 : 0) + (heaterBoxCalibrated() ? 1 : 0) + (heaterAirLimitCalibrated() ? 1 : 0);
+      snprintf(val, sizeof(val), "%u/3", n);
       break;
     }
     default: break;
@@ -976,6 +980,7 @@ static void drawSub() {
     const char* label = itemLabel(items[i]);
     if (items[i] == MI_CAL_HEATER) label = "Heater";
     else if (items[i] == MI_CAL_BOX) label = "Box";
+    else if (items[i] == MI_CAL_AIR_LIMIT) label = "Air limit";
     u8g2.drawStr(13, y + 12, label);
     itemValueText(items[i], val, sizeof(val));
     drawRight(val, W - 7, y + 12);
@@ -1078,33 +1083,39 @@ static void drawSensors() {
 
 // ---- Calibration ---------------------------------------------------------------------
 static void drawConfirmCal() {
-  drawHeader(s_calBox ? "AUTOCAL. BOX" : "AUTOCAL. HEATER");
+  drawHeader(s_calMode == TUNE_BOX ? "AUTOCAL. BOX" : (s_calMode == TUNE_AIR_LIMIT ? "AUTOCAL. AIR" : "AUTOCAL. HEATER"));
   char buf[32];
   u8g2.setFont(F_MED);
-  if (!s_calBox) {
-    // Max. 20 characters per line in 6x10 (120 px), or the text is cut off.
+  if (s_calMode == TUNE_OUTLET) {
     drawCentered("Tunes outlet air", 34);
     snprintf(buf, sizeof(buf), "loop: NTC, max %d%s", (int)lroundf(maxAirTemp), DEG_C);
     drawCentered(buf, 47);
-  } else {
+  } else if (s_calMode == TUNE_BOX) {
     drawCentered("Tunes box temp.", 34);
     drawCentered(heaterOutletCalibrated() ? "loop (SHT40)." : "Do heater cal first!", 47);
+  } else {
+    drawCentered("Finds max air limit", 34);
+    drawCentered("before thermal cut.", 47);
   }
   drawCentered("Use an empty,", 66);
   drawCentered("closed box.", 79);
   u8g2.setFont(F_HEAD);
-  drawCentered(s_calBox ? "~30-120 min" : "~5-20 min", 102);
+  drawCentered(s_calMode == TUNE_BOX ? "~30-120 min" : (s_calMode == TUNE_AIR_LIMIT ? "~60-120 min" : "~5-20 min"), 102);
   drawFooter("3s: CANCEL", "SEL: START");
 }
 
 static void drawCalibrating(unsigned long now) {
-  bool outlet = tuneState() == TUNE_OUTLET;
-  drawHeader("CALIBRATING", outlet ? "HEATER" : "BOX");
+  TuneState ts = tuneState();
+  drawHeader("CALIBRATING", ts == TUNE_OUTLET ? "HEATER" : (ts == TUNE_AIR_LIMIT ? "AIR" : "BOX"));
   char buf[28];
   u8g2.setFont(F_SMALL);
-  snprintf(buf, sizeof(buf), "Test at %.1f%s", tuneRelaySetpoint(), DEG_C);
+  float sp = tuneRelaySetpoint();
+  if (ts == TUNE_AIR_LIMIT && sp <= 0.0f) snprintf(buf, sizeof(buf), "Finding cut-out...");
+  else if (ts == TUNE_AIR_LIMIT) snprintf(buf, sizeof(buf), "Hold at %.1f%s", sp, DEG_C);
+  else snprintf(buf, sizeof(buf), "Test at %.1f%s", sp, DEG_C);
   u8g2.drawStr(3, 28, buf);
-  snprintf(buf, sizeof(buf), "cycle %u/%u", tuneCycle(), tuneCyclesNeeded());
+  if (ts == TUNE_AIR_LIMIT && sp > 0.0f) snprintf(buf, sizeof(buf), "15 min check");
+  else snprintf(buf, sizeof(buf), "%s %u/%u", ts == TUNE_AIR_LIMIT ? "cut" : "cycle", tuneCycle(), tuneCyclesNeeded());
   drawRight(buf, W - 3, 28);
 
   float t, h; bool ok;
@@ -1243,8 +1254,9 @@ static void handleSub(UiEvent ev, unsigned long now) {
           break;
         case MI_CAL_HEATER:
         case MI_CAL_BOX:
+        case MI_CAL_AIR_LIMIT:
           if (systemOn()) toast("Stop first", now);
-          else { s_calBox = (it == MI_CAL_BOX); s_screen = SCR_CONFIRM_CAL; }
+          else { s_calMode = (it == MI_CAL_BOX) ? TUNE_BOX : (it == MI_CAL_AIR_LIMIT ? TUNE_AIR_LIMIT : TUNE_OUTLET); s_screen = SCR_CONFIRM_CAL; }
           break;
         default: s_screen = SCR_GRID; break;   // Back
       }
@@ -1282,7 +1294,7 @@ static void handleEvent(UiEvent ev, unsigned long now) {
       break;
     case SCR_CONFIRM_CAL:
       if (ev == EV_SELECT) {
-        if (startCalibration(s_calBox)) goMain();
+        if (startCalibration(s_calMode)) goMain();
         else { toast("Not possible", now); s_screen = SCR_SUB; s_dirty = true; }
       }
       break;
