@@ -1,0 +1,43 @@
+name: Bug report
+description: Something in the firmware doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Check the [Troubleshooting page](https://github.com/voxel3d-nl/SemiSmartGen.1-Code/wiki/Troubleshooting) first; for help with your own dryer, [Discord](https://discord.gg/Am5hsrCZjn) is usually faster.
+  - type: input
+    id: version
+    attributes:
+      label: Firmware version
+      description: Shown on the splash screen and in the first line of the serial log, for example v2.360 B0.25.
+      placeholder: v2.360 B0.25
+    validations:
+      required: true
+  - type: dropdown
+    id: board
+    attributes:
+      label: Board
+      options: [Classic Nano, Nano R4, Nano ESP32]
+    validations:
+      required: true
+  - type: dropdown
+    id: display
+    attributes:
+      label: Display
+      options: ["SSD1306 128 × 64 (small)", "SH1107 128 × 128 (large)"]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include what the screen showed, and the steps to make it happen again.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Serial log
+      description: Connect USB, open the Serial Monitor at 115200 baud and paste the log around the problem.
+      render: text
