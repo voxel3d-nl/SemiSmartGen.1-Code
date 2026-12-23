@@ -6,9 +6,9 @@
 
 #define DISCORD_INVITE_URL "https://discord.gg/Am5hsrCZjn"
 
-// Open-Source Licensing & Legal Notices
-#define LEGAL_DISCLAIMER_NOTICE "SemiSMART VOXEL3D Carrier Firmware is licensed under the Apache License, Version 2.0. PROVIDED AS-IS WITHOUT WARRANTY OF ANY KIND."
-#define LEGAL_COPYRIGHT_NOTICE   "Copyright (c) 2024-2025 SemiSMART Open Source Contributors."
+// Licensing & legal notices (see LICENSE)
+#define LEGAL_DISCLAIMER_NOTICE "SemiSmart Gen.1 firmware is licensed under the PolyForm Noncommercial License 1.0.0. PROVIDED AS-IS WITHOUT WARRANTY OF ANY KIND."
+#define LEGAL_COPYRIGHT_NOTICE   "Copyright (c) 2024-2026 Voxel3D and the SemiSmart Gen.1 firmware contributors."
 
 // ============================================================================
 // MCU Selection

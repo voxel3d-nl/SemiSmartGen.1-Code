@@ -40,8 +40,8 @@ void setup() {
 #endif
   Serial.println(F("   SemiSMART VOXEL3D Carrier v" FIRMWARE_VERSION " " FIRMWARE_BUILD " (" BOARD_NAME ")"));
 #if SERIAL_LOG_VERBOSE
-  Serial.println(F("   License: Apache 2.0 Open Source Framework        "));
-  Serial.println(F("   (c) 2024-2025 VOXEL3D Contributors               "));
+  Serial.println(F("   License: PolyForm Noncommercial 1.0.0            "));
+  Serial.println(F("   (c) 2024-2026 Voxel3D and contributors           "));
   Serial.println(F("   Community Discord: https://discord.gg/Am5hsrCZjn "));
   Serial.println(FSTR(BOOT_BANNER_LINE));
 #endif
