@@ -1,6 +1,6 @@
 # Contributing to the SemiSmart Gen.1 firmware
 
-Thanks for wanting to improve the firmware. This page is the short version. The full guide, with every step and command, is on the wiki: **[Working on the firmware](https://github.com/voxel3d-nl/SemiSmartGen.1-Code/wiki/Working-on-the-firmware)**.
+Thanks for wanting to improve the firmware. The SemiSmart Gen.1 firmware is made by **Voxel3D** and **@RA2Storm**, with contributions from the community. This page is the short version. The full guide, with every step and command, is on the wiki: **[Working on the firmware](https://github.com/voxel3d-nl/SemiSmartGen.1-Code/wiki/Working-on-the-firmware)**.
 
 ## Three ways to work on the firmware
 
@@ -33,6 +33,8 @@ By opening a pull request, you confirm that:
 1. the contribution is your own work, or you have the right to submit it; and
 2. you grant Voxel3D a perpetual, worldwide, non-exclusive, royalty-free and irrevocable license to use, copy, change, distribute and sublicense your contribution, also commercially. That way Voxel3D can include it in the official firmware it ships with its products. Everyone else gets your contribution under the firmware's license, like the rest of the code.
 
-## Names
+## Credits and names
 
-Your own version is never the *official* firmware. Give it its own build tag and name, and credit the original. See [TRADEMARKS.md](TRADEMARKS.md).
+- **Your contribution:** your name stays in the commit history and in the list of [contributors](https://github.com/voxel3d-nl/SemiSmartGen.1-Code/graphs/contributors).
+- **Your own version:** credit the original, *"Based on the SemiSmart Gen.1 firmware by Voxel3D and @RA2Storm"*, and keep the `Required Notice:` lines from [LICENSE](LICENSE).
+- Your own version is never the *official* firmware. Give it its own build tag and name. See [TRADEMARKS.md](TRADEMARKS.md).

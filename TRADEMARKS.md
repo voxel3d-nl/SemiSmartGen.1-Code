@@ -4,7 +4,7 @@ The firmware's license lets you change and share the code for non-commercial pur
 
 ## What you may do
 
-- Say what your version is based on, for example: *"Based on the SemiSmart Gen.1 firmware by Voxel3D"*, with a link to <https://github.com/voxel3d-nl/SemiSmartGen.1-Code>. This credit is required when you share your version (see the `Required Notice:` lines in [LICENSE](LICENSE)).
+- Say what your version is based on, for example: *"Based on the SemiSmart Gen.1 firmware by Voxel3D and @RA2Storm"*, with a link to <https://github.com/voxel3d-nl/SemiSmartGen.1-Code>. This credit is required when you share your version (see the `Required Notice:` lines in [LICENSE](LICENSE)).
 - Say which hardware it runs on, for example: *"for the SemiSmart Gen.1 filament dryer"*.
 
 ## What you may not do

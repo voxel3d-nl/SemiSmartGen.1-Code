@@ -4,6 +4,7 @@
 /**
  * SemiSmart Gen.1 firmware
  * Copyright (c) 2024-2026 Voxel3D (https://voxel3d.nl) and the SemiSmart Gen.1 firmware contributors.
+ * Credits: Voxel3D and @RA2Storm.
  * Licensed under the PolyForm Noncommercial License 1.0.0, with an additional permission:
  * see the LICENSE file, or https://polyformproject.org/licenses/noncommercial/1.0.0
  * Free to use, change and share for non-commercial purposes, with credit to Voxel3D.

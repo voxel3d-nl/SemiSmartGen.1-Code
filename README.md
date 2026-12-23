@@ -15,13 +15,19 @@ The source code is free to use, change and share for non-commercial purposes: se
 
 **Gen.1 only.** The SemiSmart Gen 2 uses a different Nano pinout. Do not install this firmware on a Gen 2 dryer.
 
+## Credits
+
+The SemiSmart Gen.1 firmware is made by **Voxel3D** and **@RA2Storm**, with contributions from the community. Thanks to everyone who tests, reports bugs and sends improvements: see the [contributors](https://github.com/voxel3d-nl/SemiSmartGen.1-Code/graphs/contributors).
+
+Sharing your own version? Credit Voxel3D and @RA2Storm, as described in [LICENSE](LICENSE) and [TRADEMARKS.md](TRADEMARKS.md).
+
 ## License
 
 Copyright (c) 2024-2026 Voxel3D and the SemiSmart Gen.1 firmware contributors.
 
 The firmware is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE):
 
-- **Allowed:** using it, changing it for your own use, and sharing your own version for non-commercial purposes, with credit to Voxel3D (keep the `Required Notice:` lines from [LICENSE](LICENSE) and link this repository). Owners of a SemiSmart, companies included, may run it on their own dryers for any purpose.
+- **Allowed:** using it, changing it for your own use, and sharing your own version for non-commercial purposes, with credit to Voxel3D and @RA2Storm (keep the `Required Notice:` lines from [LICENSE](LICENSE) and link this repository). Owners of a SemiSmart, companies included, may run it on their own dryers for any purpose.
 - **Not allowed without permission from Voxel3D:** selling the firmware or a changed version, or distributing it, or products that include it, for a commercial purpose.
 - **Not official:** a changed version may not be called the official firmware or use the Voxel3D or SemiSmart names as its own. See [TRADEMARKS.md](TRADEMARKS.md).
 - **No warranty:** the firmware controls a heater and comes as is, without any warranty. You use changed firmware at your own risk.

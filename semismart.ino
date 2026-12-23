@@ -1,4 +1,7 @@
-// Firmware Version: v2.360
+// SemiSmart Gen.1 firmware, version v2.360
+// Credits: Voxel3D (https://voxel3d.nl) and @RA2Storm, with contributions from the community.
+// Licensed under the PolyForm Noncommercial License 1.0.0, see LICENSE.
+// Sharing your own version? Keep these credits (see CONTRIBUTING.md and TRADEMARKS.md).
 #include "functions.h"
 #include "config.h"
 #include "control.h"
@@ -42,6 +45,7 @@ void setup() {
 #if SERIAL_LOG_VERBOSE
   Serial.println(F("   License: PolyForm Noncommercial 1.0.0            "));
   Serial.println(F("   (c) 2024-2026 Voxel3D and contributors           "));
+  Serial.println(F("   Credits: Voxel3D and @RA2Storm                   "));
   Serial.println(F("   Community Discord: https://discord.gg/Am5hsrCZjn "));
   Serial.println(FSTR(BOOT_BANNER_LINE));
 #endif
