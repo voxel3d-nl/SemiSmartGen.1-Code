@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Help with your dryer (Discord)
+    url: https://discord.gg/Am5hsrCZjn
+    about: Questions about using, building or flashing your SemiSmart. The community answers fastest there.
+  - name: User manual
+    url: https://github.com/voxel3d-nl/SemiSmartGen.1-Code/wiki
+    about: How to use, calibrate and troubleshoot the dryer.

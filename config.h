@@ -2,17 +2,13 @@
 #define CONFIG_H
 
 /**
- * Copyright (c) 2024-2025 SemiSMART Open Source Contributors.
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at:
- *     http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * SemiSmart Gen.1 firmware
+ * Copyright (c) 2024-2026 Voxel3D (https://voxel3d.nl) and the SemiSmart Gen.1 firmware contributors.
+ * Credits: Voxel3D and @RA2Storm.
+ * Licensed under the PolyForm Noncommercial License 1.0.0, with an additional permission:
+ * see the LICENSE file, or https://polyformproject.org/licenses/noncommercial/1.0.0
+ * Free to use, change and share for non-commercial purposes, with credit to Voxel3D.
+ * Provided as is, without any warranty.
  */
 
 #include <Arduino.h>

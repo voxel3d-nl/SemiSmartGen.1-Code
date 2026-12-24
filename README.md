@@ -1,62 +1,35 @@
-# SemiSmartGen.1-Code-V2
-OpenSource Software Repository for Voxel3D SemiSmart 1st Generation
+# SemiSmart Gen.1 firmware
 
-## Board selection: automatic
+Firmware for the **Voxel3D SemiSmart Gen.1** filament dryer (main board Rev1.5 with HMI board Rev1.0), for the classic Arduino Nano, Nano R4 and Nano ESP32, with a 128 × 64 (SSD1306) or 128 × 128 (SH1107) display.
 
-Just pick the board in **Tools > Board** (Arduino Nano, Nano ESP32, Nano R4 or Nano
-Matter) and compile. `board_detect.h` recognises the board from the macros its Arduino
-core defines and sets the matching `USE_BOARD_*` switches; on the classic Nano the
-SSD1306 display is selected automatically (the SH1107 does not fit its RAM).
-`boardName()` returns the detected board ("Arduino Nano", ...); the boot log prints it.
-To choose the board by hand instead, set `BOARD_AUTO_DETECT false` in `user_config.h`.
+The source code is free to use, change and share for non-commercial purposes: see [License](#license).
 
-## I2C robustness and watchdog
+| I want to... | Go to |
+|---|---|
+| Install or update the firmware | The [web flasher](https://voxel3d.nl/pages/semismart-webflasher) (Chrome or Edge, nothing to install) |
+| Learn how to use the dryer | The [user manual](https://github.com/voxel3d-nl/SemiSmartGen.1-Code/wiki) on the wiki, or the [interactive manual](https://voxel3d.nl/pages/semismart-manual) |
+| Get help | [Discord](https://discord.gg/Am5hsrCZjn) |
+| Report a bug or suggest an idea | [Issues](https://github.com/voxel3d-nl/SemiSmartGen.1-Code/issues) |
+| Change the firmware, make my own version, or contribute | [CONTRIBUTING.md](CONTRIBUTING.md) and the wiki page [Working on the firmware](https://github.com/voxel3d-nl/SemiSmartGen.1-Code/wiki/Working-on-the-firmware) |
+| Understand how the code is built (boards, I²C, the classic Nano build) | The wiki page [Developer notes](https://github.com/voxel3d-nl/SemiSmartGen.1-Code/wiki/Developer-notes) |
 
-The display, the SHT40 and the LED expander share one I2C bus that runs over the
-65 cm HMI cable, next to fans, heater and printers. Interference on that cable
-used to garble the screen and could freeze it (the Nano R4 Wire library stays
-stuck after a disturbed transfer). Settings in `user_config.h`:
+**Gen.1 only.** The SemiSmart Gen 2 uses a different Nano pinout. Do not install this firmware on a Gen 2 dryer.
 
-| Setting | Default | What it does |
-|---|---|---|
-| `I2C_CLOCK_HZ` | 80000 | I2C clock. Slower is more forgiving over the long cable. Nano R4: its Wire library only supports 100 kHz / 400 kHz / 1 MHz, so it runs at 100 kHz. |
-| `I2C_RECOVERY` | true | After any failed transfer: free the bus (up to 9 clock pulses + STOP), restart the I2C hardware, set up the SHT40 and LED expander again, and re-initialise the display if the display itself had the error. At most once per second; logged as `[I2C] Bus recovery`. |
-| (screen) | | The screen only sends the 8-pixel rows that changed (keeps the UI responsive at 100 kHz), plus one unchanged row per frame in rotation: invisible, it repairs pixels a disturbance garbled (whole screen every 2-4 s). The buttons are also read between the rows of a long transfer, so a quick tap is not missed. |
-| `DISPLAY_SETTINGS_REFRESH_MS` | 30000 | The display's own settings (orientation, multiplex, offset, contrast, ...) are re-sent this often, without switching it off or clearing it, so nothing is visible. Repairs a setting that a disturbance changed without a noticeable I2C error. The values are U8g2's own set-up sequence minus "display off". 0 = off. |
-| `WATCHDOG_ENABLE` / `WATCHDOG_MS` | true / 4000 | Nano R4 and Nano ESP32: hardware watchdog. If `loop()` stops for 4 s, the board resets (heater off) and starts again. |
-| `WATCHDOG_AVR` | false | Same on the classic Nano. Off by default: Nanos with the old bootloader (many clones) get stuck in a reset loop after a watchdog reset. Enable only with the new (Optiboot) bootloader. |
+## Credits
 
-If the log shows `[SENSOR] SHT4x not responding`, check the
-HMI cable, the I2C pull-ups and the 3.3V supply of the HMI board.
+The SemiSmart Gen.1 firmware is made by **Voxel3D** and **@RA2Storm**, with contributions from the community. Thanks to everyone who tests, reports bugs and sends improvements: see the [contributors](https://github.com/voxel3d-nl/SemiSmartGen.1-Code/graphs/contributors).
 
-Hardware still matters most: the bus is pulled up to only 3.3V, the fans have no
-flyback diode, and SDA and SCL run side by side in the cable.
+Sharing your own version? Credit Voxel3D and @RA2Storm, as described in [LICENSE](LICENSE) and [TRADEMARKS.md](TRADEMARKS.md).
 
-## Building for the classic Arduino Nano (ATmega328P)
+## License
 
-Select **Tools > Board > Arduino Nano** (ATmega328P) and compile; no edits needed.
+Copyright (c) 2024-2026 Voxel3D and the SemiSmart Gen.1 firmware contributors.
 
-Size with the default settings (Arduino IDE, board "Arduino Nano", ATmega328P):
-about 27.3 KB of the 30 KB program memory (~89 %) and 0.88 KB of the 2 KB RAM.
-With `SERIAL_LOG_VERBOSE 1` (full serial log) it still fits at ~98 %.
+The firmware is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE):
 
-Required library: **GyverPID** only (header-only). The Nano build does not use
-U8g2, Wire, Adafruit SHT4x / BusIO / Unified Sensor or HardwareSerial; small
-built-in replacements are used instead (see below). The other boards are unchanged
-and still use U8g2, Wire, GyverPID and Adafruit Unified Sensor.
+- **Allowed:** using it, changing it for your own use, and sharing your own version for non-commercial purposes, with credit to Voxel3D and @RA2Storm (keep the `Required Notice:` lines from [LICENSE](LICENSE) and link this repository). Owners of a SemiSmart Gen.1 dryer with boards from Voxel3D, companies included, may run it on the SemiSmart dryers they own for any purpose. On other hardware, such as a self-built dryer with other parts or with boards not made or sold by Voxel3D, only non-commercial use is allowed.
+- **Not allowed without permission from Voxel3D:** selling the firmware or a changed version, or distributing it, or products that include it, for a commercial purpose.
+- **Not official:** a changed version may not be called the official firmware or use the Voxel3D or SemiSmart names as its own. See [TRADEMARKS.md](TRADEMARKS.md).
+- **No warranty:** the firmware controls a heater and comes as is, without any warranty. You use changed firmware at your own risk.
 
-### What keeps the Nano build small
-
-| File | What | Used on |
-|---|---|---|
-| `oled_lite.*` | SSD1306 driver with the U8g2 drawing API used by `UI-ssd1306.h` (same fonts, same glyph decoding, pixel-identical output) | AVR only |
-| `ui_fonts.h` | U8g2 fonts reduced to the characters the UI uses (generated by `tools/make_ui_fonts.py`) | all boards (SSD1306 UI) |
-| `i2c_lite.*` | polling I2C master with timeouts (a stuck bus cannot freeze the safety loop) | AVR; on the other boards a thin layer over Wire |
-| `sht4x_lite.*` | SHT40 driver (same commands, CRC check and formulas as Adafruit_SHT4x) | all boards |
-| `uart_lite.*` | transmit-only serial port; `Serial` is mapped to it on AVR | AVR only |
-| `control_helpers.cpp` | NTC temperature from a lookup table instead of `logf()` (`tools/make_ntc_table.py`, max. 0.19 C difference from 10 to 130 C) | all boards |
-| `user_config.h` | `SERIAL_LOG_VERBOSE`: 0 on the Nano = only warnings, faults, safety events and the 5 s `[STATUS]` line | setting |
-
-If you change display text: a title, toast or splash text with a new character needs
-that character added in `tools/make_ui_fonts.py` (then re-run it); the small font
-picks up new characters from `UI-ssd1306.h` automatically.
+Parts based on other projects keep their own licenses: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). For commercial use, contact Voxel3D via <https://voxel3d.nl>.
